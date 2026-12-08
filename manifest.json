@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "id": "augustobr1to.omaws",
+  "name": "Omaws",
+  "version": "1.0.0",
+  "author": "augustobr1to",
+  "license": "MIT",
+  "description": "AWS CLI profiles in the Omarchy bar: who each profile is, SSO login when a session expires, and the console, a shell or the account in one key.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Omaws",
+    "description": "AWS profiles, identity, SSO login, console and shell.",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "label": "Off",
+      "profile": "",
+      "checkIntervalMin": 15
+    },
+    "schema": [
+      {
+        "key": "label",
+        "type": "enum",
+        "label": "Bar label",
+        "options": [
+          "Off",
+          "Profile",
+          "Account",
+          "Region",
+          "Title"
+        ],
+        "defaultValue": "Off",
+        "description": "Optional text beside the icon: the bar's profile, its account, its region, or the plugin title."
+      },
+      {
+        "key": "profile",
+        "type": "string",
+        "label": "Profile on the bar",
+        "defaultValue": "",
+        "description": "The profile the icon follows. Empty uses AWS_PROFILE, then default, then the first profile. Press p on a profile in the panel to set it."
+      },
+      {
+        "key": "checkIntervalMin",
+        "type": "integer",
+        "label": "Check the bar's profile every (minutes)",
+        "min": 0,
+        "max": 1440,
+        "step": 5,
+        "defaultValue": 15,
+        "description": "Asks AWS STS who the bar's profile is, so an expired SSO session shows on the icon. 0 checks only when you open the panel."
+      }
+    ]
+  }
+}

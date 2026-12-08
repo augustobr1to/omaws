@@ -1,0 +1,308 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons as Commons
+import "Model.js" as Model
+
+// Reads ~/.aws/config (or $AWS_CONFIG_FILE) as it changes, and asks STS who
+// each profile is. Every command goes in as an argv list, never through a
+// shell. Omaws never reads ~/.aws/credentials or the SSO token cache, and
+// never asks the AWS CLI to print credentials.
+//
+// Network: `aws sts get-caller-identity` is the only call that leaves the
+// machine. It runs for the bar's profile every checkIntervalMin (default 15,
+// 0 turns it off), when the panel opens, and for any profile on request.
+Item {
+  id: root
+  visible: false
+
+  property var settings: ({})
+  property bool panelOpen: false
+  // "connected", "expired", "large" or "empty": show canned data, run nothing.
+  property string demo: ""
+  readonly property bool demoing: demo !== ""
+
+  readonly property string home: Quickshell.env("HOME") || ""
+  readonly property string configPath: Quickshell.env("AWS_CONFIG_FILE") || (home + "/.aws/config")
+  readonly property string envProfile: Quickshell.env("AWS_PROFILE") || ""
+  readonly property string userShell: Quickshell.env("SHELL") || "bash"
+  readonly property int checkInterval: {
+    var m = Number(settings && settings.checkIntervalMin)
+    return isFinite(m) && m >= 0 ? Math.min(1440, m) * 60000 : 15 * 60000
+  }
+
+  property bool installed: true
+  // Nothing runs until `which` has answered, so a missing CLI never gets spawned.
+  property bool probed: false
+  readonly property var profiles: demoing ? Model.parseConfig(Model.demo(demo).config) : Model.parseConfig(configFile.text)
+  readonly property var pinned: Model.pickProfile(profiles, demoing ? Model.demo(demo).pinned : String((settings && settings.profile) || ""), envProfile)
+
+  // Identity by profile name ({ok, account, arn, principal}), the reason the
+  // last check failed by name ("expired", "denied", ...), and what's in flight.
+  property var identities: ({})
+  property var errors: ({})
+  property var checking: ({})
+  property var _queue: []
+  property bool sweeping: false
+  property string lastError: ""
+  property string flashKey: ""
+  readonly property bool busy: actionProc.running
+
+  readonly property bool pinnedExpired: pinned !== null && errors[pinned.name] === "expired"
+
+  function flash(key) {
+    flashKey = key
+    flashTimer.restart()
+  }
+
+  function applyDemo() {
+    if (demo === "") {
+      identities = ({})
+      errors = ({})
+      checking = ({})
+      Qt.callLater(function() { root.check(root.pinned) })
+      return
+    }
+    var canned = Model.demo(demo)
+    identities = canned.identities
+    errors = canned.errors
+    checking = ({})
+    _queue = []
+  }
+
+  function setIn(map, key, value) {
+    var next = {}
+    for (var k in map) if (k !== key) next[k] = map[k]
+    if (value !== undefined) next[key] = value
+    return next
+  }
+
+  function enqueue(profile, front) {
+    var command = Model.identityCommand(profile)
+    if (demoing || !probed || !installed || command.length === 0 || checking[profile.name] === true) return false
+    var queue = _queue.slice()
+    if (front) queue.unshift({ name: profile.name, command: command })
+    else queue.push({ name: profile.name, command: command })
+    _queue = queue
+    checking = setIn(checking, profile.name, true)
+    return true
+  }
+
+  function check(profile) {
+    if (profile && enqueue(profile, true)) pump()
+  }
+
+  // Every usable profile, three at a time.
+  function checkAll() {
+    if (demoing || sweeping) return
+    var queued = 0
+    for (var i = 0; i < profiles.length && queued < 60; i++) if (enqueue(profiles[i], false)) queued++
+    if (queued === 0) return
+    sweeping = true
+    pump()
+  }
+
+  function pump() {
+    for (var i = 0; i < checkers.count; i++) {
+      if (_queue.length === 0) break
+      var worker = checkers.objectAt(i)
+      if (!worker || worker.busy) continue
+      var queue = _queue.slice()
+      var job = queue.shift()
+      _queue = queue
+      worker.start(job.name, job.command)
+    }
+    checkWatchdog.restart()
+  }
+
+  function checked(name, exitCode, stdout, stderr) {
+    var identity = Model.parseIdentity(stdout)
+    if (exitCode === 0 && identity.ok) {
+      identities = setIn(identities, name, identity)
+      errors = setIn(errors, name, undefined)
+    } else {
+      identities = setIn(identities, name, undefined)
+      errors = setIn(errors, name, Model.classifyError(stderr))
+    }
+    checking = setIn(checking, name, undefined)
+    pump()
+    if (sweeping && Object.keys(checking).length === 0) sweeping = false
+  }
+
+  function login(profile) {
+    var command = Model.loginCommand(profile)
+    if (demoing || command.length === 0) return false
+    Quickshell.execDetached(command)
+    // The login finishes in the terminal; check again once it has had time.
+    afterLogin.profileName = profile.name
+    afterLogin.restart()
+    return true
+  }
+
+  function logout() {
+    if (demoing || actionProc.running) return
+    actionProc.command = Model.logoutCommand()
+    actionProc.running = true
+  }
+
+  function openShell(profile) {
+    var command = Model.shellCommand(profile, userShell)
+    if (!demoing && command.length > 0) Quickshell.execDetached(command)
+  }
+
+  function openConsole(profile) {
+    var url = Model.consoleUrl(profile)
+    if (!demoing && url !== "") Quickshell.execDetached(["xdg-open", url])
+  }
+
+  function copy(text) {
+    var value = String(text || "")
+    if (value === "") return false
+    if (!demoing) Quickshell.execDetached(["wl-copy", "--", value])
+    flash("copied")
+    return true
+  }
+
+  onDemoChanged: applyDemo()
+  onPanelOpenChanged: if (panelOpen && pinned && !demoing) check(pinned)
+  Component.onCompleted: if (demoing) applyDemo()
+
+  Commons.WatchedFile {
+    id: configFile
+    path: root.configPath
+  }
+
+  // The bar's profile, checked now and then so an expired SSO session shows
+  // on the icon before the next command fails.
+  Timer {
+    interval: Math.max(60000, root.checkInterval)
+    running: !root.demoing && root.probed && root.installed && root.checkInterval > 0
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: if (root.pinned) root.check(root.pinned)
+  }
+
+  Timer {
+    id: afterLogin
+    property string profileName: ""
+    interval: 20000
+    repeat: true
+    property int tries: 0
+    onRunningChanged: if (running) tries = 0
+    onTriggered: {
+      tries++
+      for (var i = 0; i < root.profiles.length; i++) if (root.profiles[i].name === profileName) root.check(root.profiles[i])
+      if (tries >= 6 || (root.identities[profileName] && root.identities[profileName].ok)) stop()
+    }
+  }
+
+  Timer {
+    id: flashTimer
+    interval: 2200
+    onTriggered: root.flashKey = ""
+  }
+
+  Process {
+    id: whichProc
+    command: ["which", "aws"]
+    running: true
+    onExited: function(exitCode) {
+      root.probed = true
+      if (root.demoing) return
+      root.installed = exitCode === 0
+      if (root.installed && root.pinned) root.check(root.pinned)
+    }
+  }
+
+  Process {
+    id: actionProc
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.lastError = String(text || "").trim().split("\n")[0].slice(0, 200)
+    }
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root.lastError = ""
+        root.flash("loggedOut")
+        // Every SSO profile is now signed out.
+        var next = {}
+        for (var k in root.identities) next[k] = root.identities[k]
+        var errs = {}
+        for (var e in root.errors) errs[e] = root.errors[e]
+        for (var i = 0; i < root.profiles.length; i++) {
+          if (root.profiles[i].kind !== "sso") continue
+          delete next[root.profiles[i].name]
+          errs[root.profiles[i].name] = "expired"
+        }
+        root.identities = next
+        root.errors = errs
+      }
+    }
+  }
+
+  Instantiator {
+    id: checkers
+    model: 3
+    delegate: Process {
+      id: worker
+      property string target: ""
+      property bool busy: false
+      property bool gotExit: false
+      property int gotStreams: 0
+      property int code: -1
+      property string out: ""
+      property string err: ""
+
+      function start(name, command) {
+        target = name
+        busy = true
+        gotExit = false
+        gotStreams = 0
+        out = ""
+        err = ""
+        worker.command = command
+        worker.running = true
+      }
+
+      function settle() {
+        if (!busy || !gotExit || gotStreams < 2) return
+        busy = false
+        root.checked(target, code, out, err)
+      }
+
+      function abandon() {
+        if (!busy) return
+        if (running) running = false
+        busy = false
+        root.checked(target, 1, "", "timed out")
+      }
+
+      stdout: StdioCollector {
+        waitForEnd: true
+        onStreamFinished: { worker.out = String(text || "").slice(0, 8192); worker.gotStreams++; worker.settle() }
+      }
+      stderr: StdioCollector {
+        waitForEnd: true
+        onStreamFinished: { worker.err = String(text || "").slice(0, 4096); worker.gotStreams++; worker.settle() }
+      }
+      onExited: function(exitCode) {
+        code = exitCode
+        gotExit = true
+        settle()
+      }
+    }
+  }
+
+  // STS answers in a second or two; anything still busy well past that holds
+  // its slot forever.
+  Timer {
+    id: checkWatchdog
+    interval: 30000
+    onTriggered: {
+      for (var i = 0; i < checkers.count; i++) {
+        var worker = checkers.objectAt(i)
+        if (worker && worker.busy) worker.abandon()
+      }
+    }
+  }
+}
