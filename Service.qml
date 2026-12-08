@@ -34,6 +34,12 @@ Item {
     var path = Quickshell.env("AWS_CONFIG_FILE") || (home + "/.aws/config")
     return path.charAt(0) === "/" ? path : home + "/" + path
   }
+  // The credentials file is read only through a filter that keeps secrets
+  // in the file (Model.credentialsReadCommand).
+  readonly property string credentialsPath: {
+    var path = Quickshell.env("AWS_SHARED_CREDENTIALS_FILE") || (home + "/.aws/credentials")
+    return path.charAt(0) === "/" ? path : home + "/" + path
+  }
   readonly property string envProfile: Quickshell.env("AWS_PROFILE") || ""
   readonly property string userShell: Quickshell.env("SHELL") || "bash"
   readonly property int checkInterval: {
@@ -45,9 +51,12 @@ Item {
   // Nothing runs until `which` has answered, so a missing CLI never gets spawned.
   property bool probed: false
   // The config as last read, and whether it was skipped as unreadable.
-  property string configText: ""
-  property bool configSkipped: false
-  readonly property var profiles: demoing ? Model.parseConfig(Model.demo(demo).config) : Model.parseConfig(configText)
+  readonly property string configText: configRead.text
+  readonly property bool configSkipped: configRead.skipped
+  readonly property var profiles: demoing ? Model.parseConfig(Model.demo(demo).config, "") : Model.parseConfig(configText, credentialsRead.text)
+  // The first unattended check waits for both files and the `which` probe,
+  // so the profile it checks is the real one and correctly classified.
+  property bool _firstCheckDone: false
   readonly property var pinned: Model.pickProfile(profiles, demoing ? Model.demo(demo).pinned : String((settings && settings.profile) || ""), envProfile)
 
   // Identity by profile name ({ok, account, arn, principal}), the reason the
@@ -112,12 +121,15 @@ Item {
   }
 
   function readConfig() {
-    if (demoing || statProc.running || readProc.running) return
-    var command = Model.statCommand(configPath)
-    if (command.length === 0) { configText = ""; return }
-    statProc.command = command
-    statProc.running = true
-    configWatchdog.restart()
+    if (demoing) return
+    configRead.read()
+    credentialsRead.read()
+  }
+
+  function firstCheck() {
+    if (_firstCheckDone || demoing || !probed || !installed || !configRead.loaded || !credentialsRead.loaded) return
+    _firstCheckDone = true
+    autoCheck(pinned)
   }
 
   // Every usable profile, three at a time.
@@ -194,57 +206,37 @@ Item {
   onPanelOpenChanged: if (panelOpen && !demoing) { readConfig(); autoCheck(pinned) }
   Component.onCompleted: { if (demoing) applyDemo(); else readConfig() }
 
-  // Only watches: it never reads the file itself (that's statProc and
-  // readProc), so a change just triggers a bounded read.
+  // Only watch: they never read a file themselves (that's the two bounded
+  // reads below), so a change just triggers a bounded read.
   FileView {
     path: root.configPath
     watchChanges: true
     preload: false
     printErrors: false
     blockAllReads: true
-    onFileChanged: root.readConfig()
+    onFileChanged: configRead.read()
   }
 
-  Process {
-    id: statProc
-    workingDirectory: root.home
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        if (Model.configReadable(text)) {
-          root.configSkipped = false
-          readProc.command = ["head", "-c", "1048577", "--", root.configPath]
-          readProc.running = true
-          configWatchdog.restart()
-        } else {
-          // Missing, not a regular file, or over 1 MiB.
-          root.configSkipped = String(text || "").trim() !== ""
-          root.configText = ""
-        }
-      }
-    }
+  FileView {
+    path: root.credentialsPath
+    watchChanges: true
+    preload: false
+    printErrors: false
+    blockAllReads: true
+    onFileChanged: credentialsRead.read()
   }
 
-  Process {
-    id: readProc
-    workingDirectory: root.home
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var t = String(text || "")
-        root.configSkipped = t.length > 1048576
-        root.configText = root.configSkipped ? "" : t
-      }
-    }
+  BoundedRead {
+    id: configRead
+    path: root.configPath
+    onFinished: root.firstCheck()
   }
 
-  Timer {
-    id: configWatchdog
-    interval: 5000
-    onTriggered: {
-      if (statProc.running) statProc.running = false
-      if (readProc.running) readProc.running = false
-    }
+  BoundedRead {
+    id: credentialsRead
+    path: root.credentialsPath
+    readCommand: function(p) { return Model.credentialsReadCommand(p) }
+    onFinished: root.firstCheck()
   }
 
   // The bar's profile, checked now and then so an expired SSO session shows
@@ -253,7 +245,7 @@ Item {
     interval: Math.max(60000, root.checkInterval)
     running: !root.demoing && root.probed && root.installed && root.checkInterval > 0
     repeat: true
-    triggeredOnStart: true
+    // The first check is firstCheck(), once the config has loaded.
     onTriggered: root.autoCheck(root.pinned)
   }
 
@@ -287,7 +279,7 @@ Item {
       root.probed = true
       if (root.demoing) return
       root.installed = exitCode === 0
-      if (root.installed) root.autoCheck(root.pinned)
+      root.firstCheck()
     }
   }
 

@@ -89,8 +89,9 @@ What's planned is in [TODO.md](TODO.md), and what changed is in [CHANGELOG.md](C
 
 ## Safety
 
-- Omaws reads `~/.aws/config` (or `$AWS_CONFIG_FILE`) and nothing else under `~/.aws`. It never opens `~/.aws/credentials` or the SSO token cache, never runs `aws configure export-credentials`, and never writes to `~/.aws` itself (the AWS CLI it runs maintains its own caches under `~/.aws/cli` and `~/.aws/sso`).
-- The config is read only after `stat` says it is a regular file of at most 1 MiB, then through `head -c`, so a FIFO, a device or a huge file can't stall the shell. Lines longer than 4096 characters are skipped, and every pattern runs in linear time.
+- Omaws reads `~/.aws/config` (or `$AWS_CONFIG_FILE`) whole. From `~/.aws/credentials` (or `$AWS_SHARED_CREDENTIALS_FILE`) it reads only what `grep -o` lets through: section headers, whether `credential_process`, `role_arn` and `mfa_serial` are set (the key name and the first character of its value, never the rest), and `source_profile`'s value, a profile name. Access keys, secret keys, session tokens and the arguments of a `credential_process` never leave the file, so they never reach the shell's memory. That's enough to know that a profile whose credentials come from a program or a role isn't checked unattended.
+- It never opens the SSO token cache, never runs `aws configure export-credentials`, and never writes to `~/.aws` itself (the AWS CLI it runs maintains its own caches under `~/.aws/cli` and `~/.aws/sso`).
+- Both files are read only after `stat` says each is a regular file of at most 1 MiB, then through `head -c` (config) or `grep` (credentials), with a 5 second limit, so a FIFO, a device or a huge file can't stall the shell. A change that lands mid-read queues one more read, and a read cut short keeps the last good result. Lines longer than 4096 characters are skipped, and every pattern runs in linear time.
 - Profile names, roles and SSO session names are shown without control, bidirectional-override or zero-width characters, so one profile can't be made to look like another.
 - Every command runs as an argv list, never through a shell. A profile name reaches `aws` only if it matches a strict pattern; one that doesn't is listed but its actions are disabled.
 - The SSO login terminal runs a fixed script and gets the profile name as an argument, not pasted into the script.

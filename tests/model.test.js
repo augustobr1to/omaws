@@ -232,3 +232,38 @@ test("the config is read only when it is a regular file of at most 1 MiB", () =>
   assert.deepEqual([...M.statCommand("/home/ada/.aws/config")], ["stat", "-L", "-c", "%F %s", "--", "/home/ada/.aws/config"])
   assert.deepEqual([...M.statCommand("relative/config")], [])
 })
+
+test("the credentials filter keeps secrets in the file", () => {
+  const cmd = [...M.credentialsReadCommand("/home/ada/.aws/credentials")]
+  assert.deepEqual(cmd.slice(0, 5), ["grep", "-E", "-o", "-m", "4000"])
+  assert.equal(cmd[cmd.length - 2], "--")
+  const pattern = cmd[6]
+  for (const secret of ["aws_access_key_id", "aws_secret_access_key", "aws_session_token"]) assert.ok(!pattern.includes(secret), secret)
+  assert.deepEqual([...M.credentialsReadCommand("relative/credentials")], [])
+})
+
+test("credentials make a plain config profile a role or a process, so it isn't auto-checked", () => {
+  // What `grep -o` prints: headers, key names with one character, source_profile's value.
+  const creds = "[default]\n[tool]\ncredential_process = /\n[assume]\nrole_arn = a\nsource_profile = default\nmfa_serial = a\n[profile chained]\nsource_profile = tool\n[<bad name>]\nrole_arn = a\n"
+  const parsed = M.parseCredentials(creds)
+  assert.deepEqual(JSON.parse(JSON.stringify(parsed.tool)), { process: true, role: false, mfa: false, source: "" })
+  assert.deepEqual(JSON.parse(JSON.stringify(parsed.assume)), { process: false, role: true, mfa: true, source: "default" })
+  assert.equal(parsed["<bad name>"], undefined)
+  const config = "[default]\nregion = us-east-1\n[profile tool]\nregion = us-east-1\n[profile assume]\nregion = us-east-1\n[profile chained]\nregion = us-east-1\n[profile sso]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\n"
+  const by = Object.fromEntries(M.parseConfig(config, creds).map((p) => [p.name, p]))
+  assert.equal(by.default.kind, "static")
+  assert.equal(by.default.autoCheck, true)
+  assert.equal(by.tool.kind, "process")
+  assert.equal(by.tool.autoCheck, false)
+  assert.equal(by.assume.kind, "role")
+  assert.equal(by.assume.autoCheck, false)
+  assert.equal(by.chained.sourceProfile, "tool")
+  assert.equal(by.chained.autoCheck, false)
+  assert.equal(by.sso.autoCheck, true)
+  // Without the credentials file the same config is all plain profiles.
+  assert.equal(Object.fromEntries(M.parseConfig(config).map((p) => [p.name, p])).tool.autoCheck, true)
+})
+
+test("an indented role_arn is a sub-setting, not a key", () => {
+  assert.equal(M.parseCredentials("[x]\n  role_arn = a\n").x.role, false)
+})

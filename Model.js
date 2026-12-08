@@ -103,7 +103,52 @@ function accountFromArn(arn) {
   return m ? m[1] : ""
 }
 
-function parseConfig(text) {
+// The credentials file holds secrets, so it is never read whole. `grep -o`
+// prints only section headers, the names of the keys that decide how a
+// profile gets its credentials with the first character of their value (proof
+// it is set), and source_profile's value (a profile name). Access keys,
+// secrets, session tokens and credential_process's arguments never leave the
+// file. Indented lines are sub-settings, not keys, so they don't match. The
+// pattern is fixed text and the path a separate argument.
+var CREDENTIAL_KEYS_PATTERN = "^[[:space:]]*\\[[^]]*\\][[:space:]]*$|^(credential_process|role_arn|mfa_serial)[[:space:]]*=[[:space:]]*[^[:space:]]|^source_profile[[:space:]]*=.*"
+
+function credentialsReadCommand(path) {
+  var p = str(path, 4096)
+  return p.charAt(0) === "/" ? ["grep", "-E", "-o", "-m", "4000", "-e", CREDENTIAL_KEYS_PATTERN, "--", p] : []
+}
+
+// What the filtered credentials say about each profile, as flags only: the
+// values of credential_process and role_arn are not kept, only that they're
+// there. source_profile keeps a name, checked like any profile name.
+function parseCredentials(text) {
+  var out = {}
+  var current = null
+  var lines = str(text, 1048576).split(/\r?\n/)
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i]
+    if (line.length > MAX_LINE) continue
+    var head = /^\s*\[([^\]]*)\]\s*$/.exec(line)
+    if (head) {
+      var name = head[1].trim().replace(/^profile\s+/, "")
+      current = safeProfile(name) !== "" ? name : null
+      if (current && !out[current]) out[current] = { process: false, role: false, mfa: false, source: "" }
+      continue
+    }
+    if (!current) continue
+    var kv = /^([a-z_]+)\s*=(.*)$/.exec(line)
+    if (!kv) continue
+    var key = kv[1]
+    var flags = out[current]
+    if (key === "credential_process") flags.process = kv[2].trim() !== ""
+    else if (key === "role_arn") flags.role = kv[2].trim() !== ""
+    else if (key === "mfa_serial") flags.mfa = kv[2].trim() !== ""
+    else if (key === "source_profile") flags.source = safeProfile(kv[2].trim())
+  }
+  return out
+}
+
+function parseConfig(text, credentialsText) {
+  var credentials = parseCredentials(credentialsText)
   var sections = parseIni(text)
   var sessions = {}
   var profiles = []
@@ -117,13 +162,19 @@ function parseConfig(text) {
     var name = header === "default" ? "default" : (/^profile (.+)$/.exec(header) || [])[1]
     if (!name) continue
     var v = sections[j].values
+    var c = credentials[name] || { process: false, role: false, mfa: false, source: "" }
     var session = v.sso_session ? sessions[v.sso_session] || {} : {}
+    // The credentials file can make a plain config profile a role or a
+    // credential_process one; that decides whether it's checked unattended.
+    var kind = profileKind(v)
+    if (kind === "static" && c.role) kind = "role"
+    else if (kind === "static" && c.process) kind = "process"
     var roleArn = safeArn(v.role_arn)
     profiles.push({
       name: str(name, 64),
       label: display(name, 64),
       usable: safeProfile(name) !== "",
-      kind: profileKind(v),
+      kind: kind,
       region: safeRegion(v.region),
       output: str(v.output, 16),
       account: safeAccount(v.sso_account_id) || accountFromArn(roleArn),
@@ -132,8 +183,8 @@ function parseConfig(text) {
       session: display(v.sso_session, 64),
       startUrl: safeHttpsUrl(v.sso_start_url || session.sso_start_url),
       ssoRegion: safeRegion(v.sso_region || session.sso_region),
-      sourceProfile: str(v.source_profile, 64),
-      mfa: str(v.mfa_serial) !== "",
+      sourceProfile: str(v.source_profile, 64) || c.source,
+      mfa: str(v.mfa_serial) !== "" || c.mfa,
       autoCheck: false
     })
   }
@@ -324,7 +375,7 @@ function demo(kind) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    display: display, autoCheckable: autoCheckable, configReadable: configReadable, statCommand: statCommand,
+    display: display, autoCheckable: autoCheckable, parseCredentials: parseCredentials, credentialsReadCommand: credentialsReadCommand, configReadable: configReadable, statCommand: statCommand,
     safeProfile: safeProfile, safeRegion: safeRegion, safeAccount: safeAccount, safeHttpsUrl: safeHttpsUrl,
     safeArn: safeArn, parseIni: parseIni, profileKind: profileKind, parseConfig: parseConfig,
     parseIdentity: parseIdentity, principal: principal, classifyError: classifyError,

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- Profiles that get credentials from a program or a role set in `~/.aws/credentials` (not only in `~/.aws/config`) are now recognised, so they're never checked unattended. Omaws reads that file only through a `grep` that keeps access keys, secrets, session tokens and `credential_process` arguments in the file.
+- A config change that lands while the file is being read is no longer missed, and a read cut short by its time limit keeps the last good profile list instead of a partial one.
+- The first check of the bar's profile waits for the files to load, instead of waiting for the next timer tick.
+
 ## 1.0.2
 
 - Right-to-left languages (Arabic, Hebrew, Persian, Urdu): the profile rows and the labelled lines mirror properly instead of overlapping.

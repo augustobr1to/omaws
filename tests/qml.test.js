@@ -32,3 +32,14 @@ test("user-facing errors are translated, not English literals", () => {
   assert.ok(!/lastError = "aws sso logout timed out"/.test(service))
   assert.match(panel, /strings\.t\("error\.logoutTimeout"\)/)
 })
+
+test("config reads are bounded, queued, and keep the last good text on timeout", () => {
+  const reader = fs.readFileSync(path.join(__dirname, "..", "BoundedRead.qml"), "utf8")
+  assert.match(reader, /if \(statProc\.running \|\| readProc\.running\) \{ _pending = true; return \}/)
+  assert.match(reader, /if \(reader\._timedOut\) \{ reader\._again\(\); return \}/)
+  assert.match(reader, /Model\.configReadable\(text\)/)
+  const service = fs.readFileSync(path.join(__dirname, "..", "Service.qml"), "utf8")
+  assert.match(service, /readCommand: function\(p\) \{ return Model\.credentialsReadCommand\(p\) \}/)
+  assert.match(service, /function firstCheck\(\)/)
+  assert.ok(!/triggeredOnStart: true\n    onTriggered: root\.autoCheck/.test(service))
+})
