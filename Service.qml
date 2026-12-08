@@ -5,8 +5,9 @@ import "Model.js" as Model
 
 // Reads ~/.aws/config (or $AWS_CONFIG_FILE) as it changes, and asks STS who
 // each profile is. Every command goes in as an argv list, never through a
-// shell. Omaws never reads ~/.aws/credentials or the SSO token cache, and
-// never asks the AWS CLI to print credentials.
+// shell. Omaws reads ~/.aws/credentials only through a filter that keeps
+// every secret in the file (Model.credentialsReadCommand), never reads the
+// SSO token cache, and never asks the AWS CLI to print credentials.
 //
 // Network: `aws sts get-caller-identity` is the only call that leaves the
 // machine. It runs for the bar's profile every checkIntervalMin (default 15,

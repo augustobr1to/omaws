@@ -3,8 +3,9 @@
 // Pure parsing and command building for Omaws. No QML types in here, so the
 // tests in tests/ can run this file under plain Node.
 //
-// Omaws reads ~/.aws/config, never ~/.aws/credentials, and never asks the AWS
-// CLI for credentials themselves. Profile names and values come from a file
+// Omaws reads ~/.aws/config, reads ~/.aws/credentials only through a filter
+// that keeps every secret in the file (credentialsReadCommand), and never asks
+// the AWS CLI for credentials themselves. Profile names and values come from a file
 // anyone with access to the account could have edited, and the identity comes
 // from the network, so every string is bounded and anything that reaches a
 // command line or a URL is checked against a strict pattern first.
@@ -90,7 +91,8 @@ function parseIni(text) {
 //   sso      IAM Identity Center (sso_session or the legacy sso_start_url)
 //   role     assumes a role from another profile or from web identity
 //   process  an external credential_process
-//   static   keys in ~/.aws/credentials or the environment (not read here)
+//   static   keys in ~/.aws/credentials or the environment (the keys
+//            themselves are never read)
 function profileKind(values) {
   if (values.sso_session || values.sso_start_url) return "sso"
   if (values.role_arn) return "role"
