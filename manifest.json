@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "augustobr1to.omaws",
   "name": "Omaws",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "augustobr1to",
   "license": "MIT",
   "description": "AWS CLI profiles in the Omarchy bar: who each profile is, SSO login when a session expires, and the console, a shell or the account in one key.",
@@ -53,7 +53,7 @@
         "max": 1440,
         "step": 5,
         "defaultValue": 15,
-        "description": "Asks AWS STS who the bar's profile is, so an expired SSO session shows on the icon. 0 checks only when you open the panel."
+        "description": "Asks AWS STS who the bar's profile is, so an expired SSO session shows on the icon. Only SSO and plain-key profiles are checked unattended. 0 checks only when you open the panel."
       }
     ]
   }

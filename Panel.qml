@@ -58,7 +58,7 @@ Panel {
   readonly property string barLabel: {
     if (vertical || labelMode === "Off" || !aws.pinned) return labelMode === "Title" && !vertical ? "Omaws" : ""
     if (labelMode === "Title") return "Omaws"
-    if (labelMode === "Profile") return aws.pinned.name
+    if (labelMode === "Profile") return aws.pinned.label
     if (labelMode === "Region") return aws.pinned.region
     if (labelMode === "Account") {
       var id = aws.identities[aws.pinned.name]
@@ -72,12 +72,13 @@ Panel {
     if (!aws.installed) return strings.t("meta.missing")
     if (!aws.pinned) return strings.t("meta.noProfiles")
     var name = aws.pinned.name
+    var shown = aws.pinned.label
     var error = aws.errors[name]
-    if (error === "expired") return strings.t("meta.expired").arg(name)
+    if (error === "expired") return strings.t("meta.expired").arg(shown)
     var id = aws.identities[name]
-    if (id && id.ok) return strings.t("meta.identity").arg(name).arg(id.account)
-    if (error) return strings.t("meta.failed").arg(name)
-    return name
+    if (id && id.ok) return strings.t("meta.identity").arg(shown).arg(id.account)
+    if (error) return strings.t("meta.failed").arg(shown)
+    return shown
   }
 
   function hoverAt(index) {
@@ -123,7 +124,7 @@ Panel {
   function activate() {
     if (copyFor !== "") { copyChoice(copyIndex); return }
     if (cursor === sweepIndex) aws.checkAll()
-    else if (cursor === logoutIndex) aws.logout()
+    else if (cursor === logoutIndex) armLogout()
     else aws.check(selectedProfile)
   }
 
@@ -136,6 +137,20 @@ Panel {
     omaws.settings = entry
     if (omaws.bar && omaws.bar.shell && typeof omaws.bar.shell.updateEntryInline === "function")
       omaws.bar.shell.updateEntryInline(omaws.moduleName, entry)
+  }
+
+  // Signing out ends every SSO session at once, so it waits for a second
+  // press within four seconds.
+  property bool logoutArmed: false
+
+  function armLogout() {
+    if (!logoutArmed) {
+      logoutArmed = true
+      logoutTimer.restart()
+      return
+    }
+    logoutArmed = false
+    aws.logout()
   }
 
   function pin(profile) {
@@ -185,6 +200,7 @@ Panel {
   implicitHeight: button.implicitHeight
 
   onOpenedChanged: if (opened) {
+    logoutArmed = false
     cursorActive = false
     cursor = firstProfile
     copyFor = ""
@@ -194,7 +210,16 @@ Panel {
     panel.loadedContent.search.text = ""
   }
   onLastIndexChanged: if (cursor > lastIndex) cursor = lastIndex
-  onCursorChanged: if (copyFor !== "" && (!selectedProfile || selectedProfile.name !== copyFor)) copyFor = ""
+  onCursorChanged: {
+    if (copyFor !== "" && (!selectedProfile || selectedProfile.name !== copyFor)) copyFor = ""
+    if (cursor !== logoutIndex) logoutArmed = false
+  }
+
+  Timer {
+    id: logoutTimer
+    interval: 4000
+    onTriggered: omaws.logoutArmed = false
+  }
 
   Service {
     id: aws
@@ -315,7 +340,11 @@ Panel {
       implicitHeight: column.implicitHeight
       onMoveRequested: function(dx, dy) { omaws.moveCursor(dx, dy) }
       onActivateRequested: { if (!omaws.cursorActive) omaws.cursorActive = true; else omaws.activate() }
-      onCloseRequested: { if (omaws.copyFor !== "") omaws.copyFor = ""; else omaws.close() }
+      onCloseRequested: {
+        if (omaws.copyFor !== "") omaws.copyFor = ""
+        else if (omaws.logoutArmed) omaws.logoutArmed = false
+        else omaws.close()
+      }
       onTabRequested: function(direction) { omaws.switchPanel(direction) }
       onTextKey: function(t) {
         if (omaws.copyFor !== "" && /^[1-9]$/.test(t)) { omaws.copyChoice(parseInt(t, 10) - 1); return }
@@ -386,7 +415,7 @@ Panel {
                   opacity: aws.busy ? 0.5 : 1
                   hasCursor: omaws.cursorActive && omaws.cursor === omaws.logoutIndex
                   onHovered: omaws.hoverAt(omaws.logoutIndex)
-                  onClicked: aws.logout()
+                  onClicked: omaws.armLogout()
                 }
               }
             }
@@ -396,8 +425,9 @@ Panel {
             width: parent.width
             visible: text !== ""
             textFormat: Text.PlainText
-            text: aws.flashKey !== "" ? strings.t("status." + aws.flashKey) : aws.lastError
-            color: aws.flashKey === "" && aws.lastError !== "" ? omaws.urgent : omaws.dim
+            text: omaws.logoutArmed ? strings.t("logout.confirm")
+              : aws.flashKey !== "" ? strings.t("status." + aws.flashKey) : aws.lastError
+            color: omaws.logoutArmed || (aws.flashKey === "" && aws.lastError !== "") ? omaws.urgent : omaws.dim
             font.family: omaws.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
@@ -542,7 +572,7 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
         width: Math.max(0, Math.min(implicitWidth, actions.x - x - Style.space(8)))
         textFormat: Text.PlainText
-        text: block.profile.name
+        text: block.profile.label
         color: block.lit ? omaws.accent : omaws.foreground
         font.family: omaws.fontFamily
         font.pixelSize: Style.font.body
@@ -722,7 +752,7 @@ Panel {
     ValueRow {
       visible: block.detailed && block.profile.sourceProfile !== ""
       label: strings.t("row.source")
-      value: block.profile.sourceProfile
+      value: Model.display(block.profile.sourceProfile, 64)
     }
 
     ValueRow {

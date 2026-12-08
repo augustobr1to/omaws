@@ -1,7 +1,6 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import qs.Commons as Commons
 import "Model.js" as Model
 
 // Reads ~/.aws/config (or $AWS_CONFIG_FILE) as it changes, and asks STS who
@@ -12,6 +11,14 @@ import "Model.js" as Model
 // Network: `aws sts get-caller-identity` is the only call that leaves the
 // machine. It runs for the bar's profile every checkIntervalMin (default 15,
 // 0 turns it off), when the panel opens, and for any profile on request.
+// The unattended checks skip profiles whose credentials come from a role, a
+// credential_process or an MFA prompt (see Model.autoCheckable): checking
+// one of those runs a program or makes an AssumeRole call, so it happens only
+// when asked.
+//
+// The config is read only after `stat` says it is a regular file of at most
+// 1 MiB, and then through `head -c`, so a FIFO, a device or a huge file can't
+// block the shell.
 Item {
   id: root
   visible: false
@@ -23,7 +30,10 @@ Item {
   readonly property bool demoing: demo !== ""
 
   readonly property string home: Quickshell.env("HOME") || ""
-  readonly property string configPath: Quickshell.env("AWS_CONFIG_FILE") || (home + "/.aws/config")
+  readonly property string configPath: {
+    var path = Quickshell.env("AWS_CONFIG_FILE") || (home + "/.aws/config")
+    return path.charAt(0) === "/" ? path : home + "/" + path
+  }
   readonly property string envProfile: Quickshell.env("AWS_PROFILE") || ""
   readonly property string userShell: Quickshell.env("SHELL") || "bash"
   readonly property int checkInterval: {
@@ -34,7 +44,10 @@ Item {
   property bool installed: true
   // Nothing runs until `which` has answered, so a missing CLI never gets spawned.
   property bool probed: false
-  readonly property var profiles: demoing ? Model.parseConfig(Model.demo(demo).config) : Model.parseConfig(configFile.text)
+  // The config as last read, and whether it was skipped as unreadable.
+  property string configText: ""
+  property bool configSkipped: false
+  readonly property var profiles: demoing ? Model.parseConfig(Model.demo(demo).config) : Model.parseConfig(configText)
   readonly property var pinned: Model.pickProfile(profiles, demoing ? Model.demo(demo).pinned : String((settings && settings.profile) || ""), envProfile)
 
   // Identity by profile name ({ok, account, arn, principal}), the reason the
@@ -60,7 +73,7 @@ Item {
       identities = ({})
       errors = ({})
       checking = ({})
-      Qt.callLater(function() { root.check(root.pinned) })
+      Qt.callLater(function() { root.autoCheck(root.pinned) })
       return
     }
     var canned = Model.demo(demo)
@@ -90,6 +103,21 @@ Item {
 
   function check(profile) {
     if (profile && enqueue(profile, true)) pump()
+  }
+
+  // A check nobody asked for: only for profiles that are safe to check
+  // unattended.
+  function autoCheck(profile) {
+    if (profile && profile.autoCheck) check(profile)
+  }
+
+  function readConfig() {
+    if (demoing || statProc.running || readProc.running) return
+    var command = Model.statCommand(configPath)
+    if (command.length === 0) { configText = ""; return }
+    statProc.command = command
+    statProc.running = true
+    configWatchdog.restart()
   }
 
   // Every usable profile, three at a time.
@@ -164,12 +192,60 @@ Item {
   }
 
   onDemoChanged: applyDemo()
-  onPanelOpenChanged: if (panelOpen && pinned && !demoing) check(pinned)
-  Component.onCompleted: if (demoing) applyDemo()
+  onPanelOpenChanged: if (panelOpen && !demoing) { readConfig(); autoCheck(pinned) }
+  Component.onCompleted: { if (demoing) applyDemo(); else readConfig() }
 
-  Commons.WatchedFile {
-    id: configFile
+  // Only watches: it never reads the file itself (that's statProc and
+  // readProc), so a change just triggers a bounded read.
+  FileView {
     path: root.configPath
+    watchChanges: true
+    preload: false
+    printErrors: false
+    blockAllReads: true
+    onFileChanged: root.readConfig()
+  }
+
+  Process {
+    id: statProc
+    workingDirectory: root.home
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (Model.configReadable(text)) {
+          root.configSkipped = false
+          readProc.command = ["head", "-c", "1048577", "--", root.configPath]
+          readProc.running = true
+          configWatchdog.restart()
+        } else {
+          // Missing, not a regular file, or over 1 MiB.
+          root.configSkipped = String(text || "").trim() !== ""
+          root.configText = ""
+        }
+      }
+    }
+  }
+
+  Process {
+    id: readProc
+    workingDirectory: root.home
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var t = String(text || "")
+        root.configSkipped = t.length > 1048576
+        root.configText = root.configSkipped ? "" : t
+      }
+    }
+  }
+
+  Timer {
+    id: configWatchdog
+    interval: 5000
+    onTriggered: {
+      if (statProc.running) statProc.running = false
+      if (readProc.running) readProc.running = false
+    }
   }
 
   // The bar's profile, checked now and then so an expired SSO session shows
@@ -179,7 +255,7 @@ Item {
     running: !root.demoing && root.probed && root.installed && root.checkInterval > 0
     repeat: true
     triggeredOnStart: true
-    onTriggered: if (root.pinned) root.check(root.pinned)
+    onTriggered: root.autoCheck(root.pinned)
   }
 
   Timer {
@@ -204,18 +280,21 @@ Item {
 
   Process {
     id: whichProc
+    workingDirectory: root.home
     command: ["which", "aws"]
     running: true
     onExited: function(exitCode) {
       root.probed = true
       if (root.demoing) return
       root.installed = exitCode === 0
-      if (root.installed && root.pinned) root.check(root.pinned)
+      if (root.installed) root.autoCheck(root.pinned)
     }
   }
 
   Process {
     id: actionProc
+    workingDirectory: root.home
+    onRunningChanged: if (running) actionWatchdog.restart(); else actionWatchdog.stop()
     stderr: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.lastError = String(text || "").trim().split("\n")[0].slice(0, 200)
@@ -240,12 +319,24 @@ Item {
     }
   }
 
+  // `aws sso logout` is local; one that hangs would keep the button dead.
+  Timer {
+    id: actionWatchdog
+    interval: 15000
+    onTriggered: if (actionProc.running) { actionProc.running = false; root.lastError = "aws sso logout timed out" }
+  }
+
   Instantiator {
     id: checkers
     model: 3
     delegate: Process {
       id: worker
+      workingDirectory: root.home
       property string target: ""
+      // Set when the watchdog gave up on this job. The slot stays busy until
+      // the killed process has really exited, so its late signals can't be
+      // taken for the next job's.
+      property bool abandoned: false
       property bool busy: false
       property bool gotExit: false
       property int gotStreams: 0
@@ -256,6 +347,7 @@ Item {
       function start(name, command) {
         target = name
         busy = true
+        abandoned = false
         gotExit = false
         gotStreams = 0
         out = ""
@@ -267,14 +359,14 @@ Item {
       function settle() {
         if (!busy || !gotExit || gotStreams < 2) return
         busy = false
-        root.checked(target, code, out, err)
+        if (abandoned) root.checked(target, 1, "", "timed out")
+        else root.checked(target, code, out, err)
       }
 
       function abandon() {
-        if (!busy) return
+        if (!busy || abandoned) return
+        abandoned = true
         if (running) running = false
-        busy = false
-        root.checked(target, 1, "", "timed out")
       }
 
       stdout: StdioCollector {

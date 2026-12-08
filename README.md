@@ -9,7 +9,7 @@ AWS CLI profiles in the [Omarchy](https://omarchy.org) bar.
 The picture uses the built-in demo data, not a real account.
 
 - **Bar icon**: the AWS mark, in the urgent color when the profile the bar follows has an expired SSO session. Left click opens the panel, right click logs in again when the session expired (or checks the profile when it didn't), middle click checks it.
-- **Header**: the bar's profile and the account it's signed in to, and two buttons: check every profile, and sign out of every SSO session (`aws sso logout`).
+- **Header**: the bar's profile and the account it's signed in to, and two buttons: check every profile, and sign out of every SSO session (`aws sso logout`, after a second press).
 - **Profiles**: one block each, read from `~/.aws/config` as it changes: how it gets credentials (SSO, role, credential process or keys), who it is right now (`aws sts get-caller-identity`), the account and the region.
 - **Quick actions** on each profile: **SSO login** in a terminal (`aws sso login --profile …`), the **console** (the SSO portal for SSO profiles, otherwise the console home in the profile's region), a **terminal** with `AWS_PROFILE` and `AWS_REGION` set, **copy** (`export AWS_PROFILE=…`, the name, the account, the ARN or the region), **pin** to the bar, and **details** (role, SSO session, start URL, source profile).
 - **Search**: with more than eight profiles, a search field filters by name, account, region, role or SSO session. At most 40 profiles are drawn at once.
@@ -46,7 +46,7 @@ Requires the AWS CLI v2 (`aws`), for example `sudo pacman -S aws-cli-v2`, and at
 omarchy plugin remove augustobr1to.omaws
 ```
 
-This removes the widget only. Omaws never writes to `~/.aws`, so your profiles stay as they are.
+This removes the widget only. Omaws never writes to `~/.aws` itself, so your profiles stay as they are.
 
 ## Settings
 
@@ -57,6 +57,8 @@ This removes the widget only. Omaws never writes to `~/.aws`, so your profiles s
 | `checkIntervalMin` | `15` | How often the bar's profile is checked with AWS STS, so an expired session shows on the icon. `0` checks only when you open the panel. |
 
 `aws sts get-caller-identity` is the only network call. It runs for the bar's profile every `checkIntervalMin` minutes and when you open the panel, and for other profiles only when you ask (Enter, `a`, or a click).
+
+Checking a profile runs whatever produces its credentials. So the unattended checks (timer, start-up, opening the panel) only run for SSO and plain-key profiles. A profile that assumes a role, uses a `credential_process`, asks for an MFA code (`mfa_serial`), or is chained to one of those through `source_profile` is checked only when you ask: otherwise a credential program could prompt you every 15 minutes, and each role check would log an AssumeRole call.
 
 ## Commands
 
@@ -87,7 +89,9 @@ What's planned is in [TODO.md](TODO.md), and what changed is in [CHANGELOG.md](C
 
 ## Safety
 
-- Omaws reads `~/.aws/config` (or `$AWS_CONFIG_FILE`) and nothing else under `~/.aws`. It never opens `~/.aws/credentials` or the SSO token cache, never runs `aws configure export-credentials`, and never writes to `~/.aws`.
+- Omaws reads `~/.aws/config` (or `$AWS_CONFIG_FILE`) and nothing else under `~/.aws`. It never opens `~/.aws/credentials` or the SSO token cache, never runs `aws configure export-credentials`, and never writes to `~/.aws` itself (the AWS CLI it runs maintains its own caches under `~/.aws/cli` and `~/.aws/sso`).
+- The config is read only after `stat` says it is a regular file of at most 1 MiB, then through `head -c`, so a FIFO, a device or a huge file can't stall the shell. Lines longer than 4096 characters are skipped, and every pattern runs in linear time.
+- Profile names, roles and SSO session names are shown without control, bidirectional-override or zero-width characters, so one profile can't be made to look like another.
 - Every command runs as an argv list, never through a shell. A profile name reaches `aws` only if it matches a strict pattern; one that doesn't is listed but its actions are disabled.
 - The SSO login terminal runs a fixed script and gets the profile name as an argument, not pasted into the script.
 - Regions, account numbers, ARNs and start URLs are checked against strict patterns before they're shown, copied, or opened; everything is drawn as plain text.

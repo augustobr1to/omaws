@@ -11,11 +11,19 @@
 
 var MAX_PROFILES = 200
 var MAX_STRING = 256
+var MAX_LINE = 4096
+var MAX_CONFIG_BYTES = 1048576
 
 function str(value, max) {
   var text = value === undefined || value === null ? "" : String(value)
   var limit = max || MAX_STRING
   return text.length > limit ? text.slice(0, limit) : text
+}
+
+// Text for display only: no control characters, and no bidi overrides or
+// zero-width characters that could make one name pass for another.
+function display(value, max) {
+  return str(value, max).replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "")
 }
 
 // A profile name we are willing to put after `--profile` and in AWS_PROFILE.
@@ -52,19 +60,28 @@ function safeArn(value) {
 function parseIni(text) {
   var sections = []
   var current = null
-  var lines = str(text, 262144).split(/\r?\n/)
+  var lines = str(text, 1048576).split(/\r?\n/)
   for (var i = 0; i < lines.length; i++) {
     var line = lines[i]
+    // No real setting is this long; skipping it keeps every pattern below
+    // linear, so a malformed file can't stall the shell.
+    if (line.length > MAX_LINE) continue
     if (/^\s*([#;].*)?$/.test(line)) continue
-    var head = /^\s*\[\s*([^\]]+?)\s*\]\s*$/.exec(line)
+    var head = /^\s*\[([^\]]*)\]\s*$/.exec(line)
     if (head) {
-      current = { header: head[1].replace(/\s+/g, " "), values: {} }
+      var title = head[1].trim().replace(/\s+/g, " ")
+      if (title === "") continue
+      current = { header: title, values: {} }
       sections.push(current)
       continue
     }
     if (!current || /^\s/.test(line)) continue
-    var kv = /^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(line)
-    if (kv) current.values[kv[1].toLowerCase()] = str(kv[2].replace(/\s+[#;].*$/, "").trim())
+    var kv = /^([A-Za-z0-9_.-]+)\s*=(.*)$/.exec(line)
+    if (!kv) continue
+    var value = str(kv[2])
+    var comment = /\s[#;]/.exec(value)
+    if (comment) value = value.slice(0, comment.index)
+    current.values[kv[1].toLowerCase()] = value.trim()
   }
   return sections
 }
@@ -104,17 +121,20 @@ function parseConfig(text) {
     var roleArn = safeArn(v.role_arn)
     profiles.push({
       name: str(name, 64),
+      label: display(name, 64),
       usable: safeProfile(name) !== "",
       kind: profileKind(v),
       region: safeRegion(v.region),
       output: str(v.output, 16),
       account: safeAccount(v.sso_account_id) || accountFromArn(roleArn),
-      role: str(v.sso_role_name, 64) || (roleArn ? roleArn.split("/").pop() : ""),
+      role: display(v.sso_role_name, 64) || (roleArn ? roleArn.split("/").pop() : ""),
       roleArn: roleArn,
-      session: str(v.sso_session, 64),
+      session: display(v.sso_session, 64),
       startUrl: safeHttpsUrl(v.sso_start_url || session.sso_start_url),
       ssoRegion: safeRegion(v.sso_region || session.sso_region),
-      sourceProfile: str(v.source_profile, 64)
+      sourceProfile: str(v.source_profile, 64),
+      mfa: str(v.mfa_serial) !== "",
+      autoCheck: false
     })
   }
   // A profile set twice keeps its last definition, as the CLI does.
@@ -125,7 +145,40 @@ function parseConfig(text) {
     seen[profiles[k].name] = true
     unique.unshift(profiles[k])
   }
+  var byName = {}
+  for (var u = 0; u < unique.length; u++) byName[unique[u].name] = unique[u]
+  for (var a = 0; a < unique.length; a++) unique[a].autoCheck = autoCheckable(unique[a], byName)
   return unique
+}
+
+// Whether a check may run with nobody asking: on the timer, at start, or when
+// the panel opens. Checking a profile runs whatever produces its credentials,
+// so only SSO and plain-key profiles qualify. A role makes an AssumeRole call
+// (and may want an MFA code on a terminal nobody is watching), and a
+// credential_process runs a program that may prompt; anything chained to
+// one of those through source_profile inherits the same. Those are checked
+// only when asked.
+function autoCheckable(profile, byName) {
+  var p = profile
+  for (var depth = 0; p && depth < 8; depth++) {
+    if (p.mfa || p.kind === "role" || p.kind === "process") return false
+    if (p.kind === "sso") return true
+    if (p.sourceProfile === "") return true
+    p = byName[p.sourceProfile]
+  }
+  return false
+}
+
+// `stat -L -c '%F %s'`: read the config only if it is a regular file of at
+// most 1 MiB, so a FIFO, a device or a giant file can't block the shell.
+function configReadable(statLine) {
+  var m = /^regular (?:empty )?file (\d+)$/.exec(str(statLine, 64).trim())
+  return !!m && Number(m[1]) <= MAX_CONFIG_BYTES
+}
+
+function statCommand(path) {
+  var p = str(path, 4096)
+  return p.charAt(0) === "/" ? ["stat", "-L", "-c", "%F %s", "--", p] : []
 }
 
 // `aws sts get-caller-identity --output json`.
@@ -271,6 +324,7 @@ function demo(kind) {
 
 if (typeof module !== "undefined") {
   module.exports = {
+    display: display, autoCheckable: autoCheckable, configReadable: configReadable, statCommand: statCommand,
     safeProfile: safeProfile, safeRegion: safeRegion, safeAccount: safeAccount, safeHttpsUrl: safeHttpsUrl,
     safeArn: safeArn, parseIni: parseIni, profileKind: profileKind, parseConfig: parseConfig,
     parseIdentity: parseIdentity, principal: principal, classifyError: classifyError,

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1
+
+Security fixes from a review.
+
+- The config parser skips lines over 4096 characters and uses only linear-time patterns. Before, one long malformed line in `~/.aws/config` could freeze the whole shell.
+- The config is read only when it is a regular file of at most 1 MiB, through a bounded read, never by the shell itself.
+- Unattended checks (timer, start-up, opening the panel) run only for SSO and plain-key profiles. Role, `credential_process`, MFA and profiles chained to them are checked only when you ask.
+- Signing out of every SSO session asks for a second press.
+- A check the watchdog kills can no longer report its result against the next profile.
+- Profile names, roles and session names are shown without control, bidi-override or zero-width characters.
+- `aws` runs from your home directory, and CI actions are pinned to commit SHAs.
+
 ## 1.0.0
 
 First release.

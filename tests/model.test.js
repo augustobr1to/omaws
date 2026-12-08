@@ -177,3 +177,58 @@ test("demo data uses example accounts only", () => {
   assert.equal(M.parseConfig(M.demo("empty").config).length, 0)
   for (const p of profiles) if (p.account) assert.match(p.account, /^(111122223333|444455556666|777788889999|123456789012)$/)
 })
+
+test("hostile lines parse in linear time and are skipped", () => {
+  const started = Date.now()
+  const wide = "[" + " ".repeat(5000)
+  const longValue = "[profile x]\nregion = " + " ".repeat(262144) + "x"
+  const nearMiss = "[" + " ".repeat(4000) + "x"
+  for (const text of [wide, longValue, nearMiss, "[profile a]\nkey = " + "a ".repeat(2000) + "#"]) M.parseConfig(text)
+  assert.ok(Date.now() - started < 500, "parsing took " + (Date.now() - started) + " ms")
+  assert.equal(M.parseConfig(wide).length, 0)
+  assert.equal(M.parseConfig(longValue)[0].region, "")
+})
+
+test("comments and spacing still parse", () => {
+  const p = M.parseConfig("[ profile  spaced ]\nregion=us-east-1 # note\noutput = json;x\n[]\n[profile z]\nregion = eu-west-1 ; c")
+  assert.deepEqual([...p.map((x) => x.name)], ["spaced", "z"])
+  assert.equal(p[0].region, "us-east-1")
+  assert.equal(p[0].output, "json;x")
+  assert.equal(p[1].region, "eu-west-1")
+})
+
+test("unattended checks only for SSO and plain keys", () => {
+  const p = M.parseConfig([
+    "[default]", "region = us-east-1",
+    "[profile sso]", "sso_session = s",
+    "[profile mfa]", "mfa_serial = arn:aws:iam::123456789012:mfa/ada",
+    "[profile proc]", "credential_process = /opt/bin/creds",
+    "[profile role]", "role_arn = arn:aws:iam::123456789012:role/r", "source_profile = default",
+    "[profile chained]", "source_profile = proc",
+    "[profile loop-a]", "source_profile = loop-b",
+    "[profile loop-b]", "source_profile = loop-a"
+  ].join("\n"))
+  const auto = Object.fromEntries(p.map((x) => [x.name, x.autoCheck]))
+  assert.deepEqual(auto, { default: true, sso: true, mfa: false, proc: false, role: false, chained: false, "loop-a": false, "loop-b": false })
+})
+
+test("display text drops control, bidi and zero-width characters", () => {
+  assert.equal(M.display("pro‮d​x\u0007⁦y"), "prodxy")
+  const p = M.parseConfig("[profile ad‮min]\nsso_session = s​x\nsso_role_name = Ro\u0000le")
+  assert.equal(p[0].name, "ad‮min")
+  assert.equal(p[0].label, "admin")
+  assert.equal(p[0].usable, false)
+  assert.equal(p[0].session, "sx")
+  assert.equal(p[0].role, "Role")
+})
+
+test("the config is read only when it is a regular file of at most 1 MiB", () => {
+  assert.equal(M.configReadable("regular file 2048\n"), true)
+  assert.equal(M.configReadable("regular empty file 0"), true)
+  assert.equal(M.configReadable("regular file 1048577"), false)
+  assert.equal(M.configReadable("fifo 0"), false)
+  assert.equal(M.configReadable("character special file 0"), false)
+  assert.equal(M.configReadable(""), false)
+  assert.deepEqual([...M.statCommand("/home/ada/.aws/config")], ["stat", "-L", "-c", "%F %s", "--", "/home/ada/.aws/config"])
+  assert.deepEqual([...M.statCommand("relative/config")], [])
+})
