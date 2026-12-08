@@ -426,7 +426,8 @@ Panel {
             visible: text !== ""
             textFormat: Text.PlainText
             text: omaws.logoutArmed ? strings.t("logout.confirm")
-              : aws.flashKey !== "" ? strings.t("status." + aws.flashKey) : aws.lastError
+              : aws.flashKey !== "" ? strings.t("status." + aws.flashKey)
+              : aws.lastError === "logoutTimeout" ? strings.t("error.logoutTimeout") : aws.lastError
             color: omaws.logoutArmed || (aws.flashKey === "" && aws.lastError !== "") ? omaws.urgent : omaws.dim
             font.family: omaws.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -557,6 +558,7 @@ Panel {
 
       Text {
         id: kindIcon
+        anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
         text: block.profile.kind === "sso" ? "\u{F0306}" : block.profile.kind === "role" ? "\u{F0019}" : block.profile.kind === "process" ? "\u{F0169}" : "\u{F030B}"
@@ -570,7 +572,9 @@ Panel {
         anchors.left: kindIcon.right
         anchors.leftMargin: Style.space(10)
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.max(0, Math.min(implicitWidth, actions.x - x - Style.space(8)))
+        // Widths come from the row, not from x positions, so the layout holds
+        // when Arabic, Hebrew, Persian or Urdu mirror it.
+        width: Math.max(0, Math.min(implicitWidth, parent.width - kindIcon.width - actions.width - Style.space(26)))
         textFormat: Text.PlainText
         text: block.profile.label
         color: block.lit ? omaws.accent : omaws.foreground
@@ -584,7 +588,7 @@ Panel {
         anchors.left: nameText.right
         anchors.leftMargin: Style.space(8)
         anchors.baseline: nameText.baseline
-        width: Math.max(0, Math.min(implicitWidth, actions.x - x - Style.space(8)))
+        width: Math.max(0, Math.min(implicitWidth, parent.width - kindIcon.width - nameText.width - actions.width - Style.space(34)))
         textFormat: Text.PlainText
         text: strings.t("kind." + block.profile.kind)
         color: omaws.dim
@@ -774,6 +778,7 @@ Panel {
     Text {
       id: rowLabel
       width: parent.width * omaws.labelColumnRatio
+      anchors.left: parent.left
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
       text: valueRow.label

@@ -140,7 +140,6 @@ Item {
       _queue = queue
       worker.start(job.name, job.command)
     }
-    checkWatchdog.restart()
   }
 
   function checked(name, exitCode, stdout, stderr) {
@@ -283,6 +282,7 @@ Item {
     workingDirectory: root.home
     command: ["which", "aws"]
     running: true
+    onRunningChanged: if (running) whichWatchdog.restart(); else whichWatchdog.stop()
     onExited: function(exitCode) {
       root.probed = true
       if (root.demoing) return
@@ -319,11 +319,18 @@ Item {
     }
   }
 
+  // `which` answers at once; one that hangs must not leave the probe open.
+  Timer {
+    id: whichWatchdog
+    interval: 5000
+    onTriggered: if (whichProc.running) whichProc.running = false
+  }
+
   // `aws sso logout` is local; one that hangs would keep the button dead.
   Timer {
     id: actionWatchdog
     interval: 15000
-    onTriggered: if (actionProc.running) { actionProc.running = false; root.lastError = "aws sso logout timed out" }
+    onTriggered: if (actionProc.running) { actionProc.running = false; root.lastError = "logoutTimeout" }
   }
 
   Instantiator {
@@ -354,11 +361,13 @@ Item {
         err = ""
         worker.command = command
         worker.running = true
+        watchdog.restart()
       }
 
       function settle() {
         if (!busy || !gotExit || gotStreams < 2) return
         busy = false
+        watchdog.stop()
         if (abandoned) root.checked(target, 1, "", "timed out")
         else root.checked(target, code, out, err)
       }
@@ -367,6 +376,13 @@ Item {
         if (!busy || abandoned) return
         abandoned = true
         if (running) running = false
+      }
+
+      // Each worker has its own clock. STS answers in a second or two; a job
+      // still running well past that is given up, whatever the others do.
+      property Timer watchdog: Timer {
+        interval: 30000
+        onTriggered: worker.abandon()
       }
 
       stdout: StdioCollector {
@@ -381,19 +397,6 @@ Item {
         code = exitCode
         gotExit = true
         settle()
-      }
-    }
-  }
-
-  // STS answers in a second or two; anything still busy well past that holds
-  // its slot forever.
-  Timer {
-    id: checkWatchdog
-    interval: 30000
-    onTriggered: {
-      for (var i = 0; i < checkers.count; i++) {
-        var worker = checkers.objectAt(i)
-        if (worker && worker.busy) worker.abandon()
       }
     }
   }

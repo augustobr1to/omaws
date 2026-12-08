@@ -50,5 +50,6 @@
   "error.network": "AWS inacessível",
   "error.denied": "credenciais recusadas",
   "error.missing": "perfil não encontrado",
-  "error.other": "a verificação falhou"
+  "error.other": "a verificação falhou",
+  "error.logoutTimeout": "O aws sso logout não respondeu a tempo"
 }

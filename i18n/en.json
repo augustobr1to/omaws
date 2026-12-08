@@ -50,5 +50,6 @@
   "error.network": "AWS unreachable",
   "error.denied": "credentials refused",
   "error.missing": "profile not found",
-  "error.other": "check failed"
+  "error.other": "check failed",
+  "error.logoutTimeout": "aws sso logout didn't answer in time"
 }

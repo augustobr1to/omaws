@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- Right-to-left languages (Arabic, Hebrew, Persian, Urdu): the profile rows and the labelled lines mirror properly instead of overlapping.
+- Each identity check has its own time limit, so a hung `aws sts` call is given up after 30 seconds even while other checks keep finishing.
+- The `which aws` probe has a time limit too.
+- The sign-out timeout message is translated.
+- Checked against the real AWS CLI 2.37.9 with a made-up config: an SSO profile without a session reads as expired, and a `credential_process` profile is never checked on its own.
+
 ## 1.0.1
 
 Security fixes from a review.
