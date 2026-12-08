@@ -95,6 +95,8 @@ function parseIni(text) {
 //            themselves are never read)
 function profileKind(values) {
   if (values.sso_session || values.sso_start_url) return "sso"
+  // `aws login` (AWS CLI 2.32+): the console's own sign-in, refreshed by the CLI.
+  if (values.login_session) return "login"
   if (values.role_arn) return "role"
   if (values.credential_process) return "process"
   return "static"
@@ -215,7 +217,7 @@ function autoCheckable(profile, byName) {
   var p = profile
   for (var depth = 0; p && depth < 8; depth++) {
     if (p.mfa || p.kind === "role" || p.kind === "process") return false
-    if (p.kind === "sso") return true
+    if (p.kind === "sso" || p.kind === "login") return true
     if (p.sourceProfile === "") return true
     p = byName[p.sourceProfile]
   }
@@ -256,7 +258,7 @@ function principal(arn) {
 // Why an identity check failed, by what fixes it.
 function classifyError(stderr) {
   var text = str(stderr, 4000)
-  if (/token has expired|sso session .*expired|unauthorizedssotoken|error loading sso token|sso token .*(expired|invalid)|run aws sso login|refresh failed/i.test(text)) return "expired"
+  if (/token has expired|sso session .*expired|unauthorizedssotoken|error loading sso token|sso token .*(expired|invalid)|run aws sso login|refresh failed|login session .*(expired|invalid|not found)|run `?aws login|reauthenticate/i.test(text)) return "expired"
   if (/unable to locate credentials|no credentials|partial credentials/i.test(text)) return "nocreds"
   if (/could not connect to the endpoint|connection was closed|name or service not known|timed out|connect timeout/i.test(text)) return "network"
   if (/accessdenied|not authorized|expiredtoken|invalidclienttokenid|signaturedoesnotmatch/i.test(text)) return "denied"
@@ -273,10 +275,19 @@ var DONE = "; code=$?; omarchy-show-done $code"
 
 // SSO login in a terminal, so its prompts and the browser hand-off are seen.
 // The profile name goes in as "$1", never pasted into the script.
+// Log in again in a terminal, so its prompts and the browser hand-off are
+// seen: `aws sso login` for SSO profiles, `aws login` for console sessions.
 function loginCommand(profile) {
-  var p = profile && profile.kind === "sso" ? safeProfile(profile.name) : ""
+  var kind = profile ? profile.kind : ""
+  var p = kind === "sso" || kind === "login" ? safeProfile(profile.name) : ""
   if (p === "") return []
-  return ["omarchy-launch-tui", "--title=AWS SSO login", "bash", "-c", "aws sso login --profile \"$1\"" + DONE, "_", p]
+  return kind === "sso"
+    ? ["omarchy-launch-tui", "--title=AWS SSO login", "bash", "-c", "aws sso login --profile \"$1\"" + DONE, "_", p]
+    : ["omarchy-launch-tui", "--title=AWS login", "bash", "-c", "aws login --profile \"$1\"" + DONE, "_", p]
+}
+
+function canLogin(profile) {
+  return !!profile && (profile.kind === "sso" || profile.kind === "login")
 }
 
 function logoutCommand() { return ["aws", "sso", "logout"] }
@@ -381,7 +392,7 @@ if (typeof module !== "undefined") {
     safeProfile: safeProfile, safeRegion: safeRegion, safeAccount: safeAccount, safeHttpsUrl: safeHttpsUrl,
     safeArn: safeArn, parseIni: parseIni, profileKind: profileKind, parseConfig: parseConfig,
     parseIdentity: parseIdentity, principal: principal, classifyError: classifyError,
-    identityCommand: identityCommand, loginCommand: loginCommand, logoutCommand: logoutCommand,
+    identityCommand: identityCommand, loginCommand: loginCommand, canLogin: canLogin, logoutCommand: logoutCommand,
     safeShell: safeShell, shellCommand: shellCommand, consoleUrl: consoleUrl, copyOptions: copyOptions,
     pickProfile: pickProfile, filterProfiles: filterProfiles, demo: demo
   }

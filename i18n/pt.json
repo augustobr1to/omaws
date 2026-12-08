@@ -23,7 +23,7 @@
   "kind.role": "role",
   "kind.process": "processo",
   "kind.static": "chaves",
-  "action.login": "Login SSO num terminal (l)",
+  "action.login": "Entrar de novo num terminal (l)",
   "action.console": "Abrir o console (o)",
   "action.shell": "Terminal com este perfil (s)",
   "action.copy": "Copiar… (c)",
@@ -51,5 +51,6 @@
   "error.denied": "credenciais recusadas",
   "error.missing": "perfil não encontrado",
   "error.other": "a verificação falhou",
-  "error.logoutTimeout": "O aws sso logout não respondeu a tempo"
+  "error.logoutTimeout": "O aws sso logout não respondeu a tempo",
+  "kind.login": "login do console"
 }

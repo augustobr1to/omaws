@@ -10,8 +10,8 @@ The picture uses the built-in demo data, not a real account.
 
 - **Bar icon**: the AWS mark, in the urgent color when the profile the bar follows has an expired SSO session. Left click opens the panel, right click logs in again when the session expired (or checks the profile when it didn't), middle click checks it.
 - **Header**: the bar's profile and the account it's signed in to, and two buttons: check every profile, and sign out of every SSO session (`aws sso logout`, after a second press).
-- **Profiles**: one block each, read from `~/.aws/config` as it changes: how it gets credentials (SSO, role, credential process or keys), who it is right now (`aws sts get-caller-identity`), the account and the region.
-- **Quick actions** on each profile: **SSO login** in a terminal (`aws sso login --profile …`), the **console** (the SSO portal for SSO profiles, otherwise the console home in the profile's region), a **terminal** with `AWS_PROFILE` and `AWS_REGION` set, **copy** (`export AWS_PROFILE=…`, the name, the account, the ARN or the region), **pin** to the bar, and **details** (role, SSO session, start URL, source profile).
+- **Profiles**: one block each, read from `~/.aws/config` as it changes: how it gets credentials (SSO, console login from `aws login`, role, credential process or keys), who it is right now (`aws sts get-caller-identity`), the account and the region.
+- **Quick actions** on each profile: **log in** in a terminal (`aws login` for console-login profiles, `aws sso login --profile …`), the **console** (the SSO portal for SSO profiles, otherwise the console home in the profile's region), a **terminal** with `AWS_PROFILE` and `AWS_REGION` set, **copy** (`export AWS_PROFILE=…`, the name, the account, the ARN or the region), **pin** to the bar, and **details** (role, SSO session, start URL, source profile).
 - **Search**: with more than eight profiles, a search field filters by name, account, region, role or SSO session. At most 40 profiles are drawn at once.
 
 ## Keyboard

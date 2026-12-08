@@ -267,3 +267,16 @@ test("credentials make a plain config profile a role or a process, so it isn't a
 test("an indented role_arn is a sub-setting, not a key", () => {
   assert.equal(M.parseCredentials("[x]\n  role_arn = a\n").x.role, false)
 })
+
+test("aws login (console) profiles: their own kind, checked unattended, logged in with aws login", () => {
+  const p = M.parseConfig("[default]\nlogin_session = arn:aws:iam::123456789012:root\nregion = us-east-1")[0]
+  assert.equal(p.kind, "login")
+  assert.equal(M.canLogin(p), true)
+  const cmd = [...M.loginCommand(p)]
+  assert.equal(cmd[1], "--title=AWS login")
+  assert.match(cmd[4], /^aws login --profile "\$1"/)
+  assert.equal(cmd[cmd.length - 1], "default")
+  assert.equal(M.canLogin({ name: "x", kind: "static" }), false)
+  assert.deepEqual([...M.loginCommand({ name: "x", kind: "static" })], [])
+  assert.equal(M.classifyError("Your login session has expired. Run aws login to reauthenticate."), "expired")
+})

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+
+Found by testing against a real AWS account:
+
+- Profiles created by `aws login` (AWS CLI 2.32+, signing in with your AWS console login) show as "console login" instead of "keys", get a Log in button that runs `aws login --profile …` in a terminal, and are checked like SSO profiles.
+
 ## 1.0.3
 
 - Profiles that get credentials from a program or a role set in `~/.aws/credentials` (not only in `~/.aws/config`) are now recognised, so they're never checked unattended. Omaws reads that file only through a `grep` that keeps access keys, secrets, session tokens and `credential_process` arguments in the file.

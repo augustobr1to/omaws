@@ -23,7 +23,7 @@
   "kind.role": "role",
   "kind.process": "process",
   "kind.static": "keys",
-  "action.login": "SSO login in a terminal (l)",
+  "action.login": "Log in again in a terminal (l)",
   "action.console": "Open the console (o)",
   "action.shell": "Terminal with this profile (s)",
   "action.copy": "Copy… (c)",
@@ -51,5 +51,6 @@
   "error.denied": "credentials refused",
   "error.missing": "profile not found",
   "error.other": "check failed",
-  "error.logoutTimeout": "aws sso logout didn't answer in time"
+  "error.logoutTimeout": "aws sso logout didn't answer in time",
+  "kind.login": "console login"
 }

@@ -561,7 +561,7 @@ Panel {
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
-        text: block.profile.kind === "sso" ? "\u{F0306}" : block.profile.kind === "role" ? "\u{F0019}" : block.profile.kind === "process" ? "\u{F0169}" : "\u{F030B}"
+        text: block.profile.kind === "sso" ? "\u{F0306}" : block.profile.kind === "login" ? "\u{F059F}" : block.profile.kind === "role" ? "\u{F0019}" : block.profile.kind === "process" ? "\u{F0169}" : "\u{F030B}"
         color: block.identity && block.identity.ok ? omaws.accent : block.error === "expired" ? omaws.urgent : omaws.dim
         font.family: omaws.fontFamily
         font.pixelSize: Style.font.heading
@@ -604,7 +604,7 @@ Panel {
         spacing: Style.space(2)
 
         PanelActionButton {
-          visible: block.profile.kind === "sso"
+          visible: Model.canLogin(block.profile)
           iconText: "\u{F0342}"
           tooltipText: strings.t("action.login")
           foreground: block.error === "expired" ? omaws.urgent : omaws.foreground

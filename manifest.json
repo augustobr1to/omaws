@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "augustobr1to.omaws",
   "name": "Omaws",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "augustobr1to",
   "license": "MIT",
   "description": "AWS CLI profiles in the Omarchy bar: who each profile is, SSO login when a session expires, and the console, a shell or the account in one key.",
