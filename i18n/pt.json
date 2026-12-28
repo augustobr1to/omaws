@@ -52,5 +52,6 @@
   "error.missing": "perfil não encontrado",
   "error.other": "a verificação falhou",
   "error.logoutTimeout": "O aws sso logout não respondeu a tempo",
-  "kind.login": "login do console"
+  "kind.login": "login do console",
+  "profile.onRequest": "verificado só quando você pedir"
 }

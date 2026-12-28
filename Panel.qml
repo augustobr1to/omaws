@@ -765,6 +765,12 @@ Panel {
       value: strings.t("profile.unusable")
       alarming: true
     }
+
+    ValueRow {
+      visible: block.detailed && block.profile.usable && !block.profile.autoCheck
+      label: strings.t("row.note")
+      value: strings.t("profile.onRequest")
+    }
   }
 
   component ValueRow: Item {

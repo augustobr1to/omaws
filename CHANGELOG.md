@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.5
+
+Marketplace review: unattended identity checks could reach a credential helper the parser missed.
+
+- Unattended checks (the timer, the first check, opening the panel) now fail closed. They run only for SSO and `aws login` profiles, and for profiles with an access key and nothing else, when both files were read whole and every line of every section involved was understood. An indented or over-long line, a line that isn't `key = value`, a key set twice, a section defined twice, a key outside a fixed list of settings that never produce credentials, a missing or unclear `sso-session` or `source_profile`, or a credentials file that couldn't be read completely keeps the profile to checks you ask for. Its details say "checked only when you ask".
+- The credentials file is now read through a `sed` filter that prints section headers and key names, never values (except `source_profile`'s profile name), so a key the parser doesn't know is seen instead of silently dropped.
+
 ## 1.0.4
 
 Found by testing against a real AWS account:

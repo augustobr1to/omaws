@@ -35,11 +35,16 @@ test("user-facing errors are translated, not English literals", () => {
 
 test("config reads are bounded, queued, and keep the last good text on timeout", () => {
   const reader = fs.readFileSync(path.join(__dirname, "..", "BoundedRead.qml"), "utf8")
-  assert.match(reader, /if \(statProc\.running \|\| readProc\.running\) \{ _pending = true; return \}/)
-  assert.match(reader, /if \(reader\._timedOut\) \{ reader\._again\(\); return \}/)
+  assert.match(reader, /if \(_busy\) \{ _pending = true; return \}/)
+  assert.match(reader, /if \(_timedOut\) \{ _cutShort\(\); return \}/)
+  assert.match(reader, /readonly property bool complete: loaded && _ok && !_busy && !_pending/)
+  assert.match(reader, /if \(_code !== 0 \|\| _out\.length > 1048576\) _done\("", true\)/)
   assert.match(reader, /Model\.configReadable\(text\)/)
   const service = fs.readFileSync(path.join(__dirname, "..", "Service.qml"), "utf8")
   assert.match(service, /readCommand: function\(p\) \{ return Model\.credentialsReadCommand\(p\) \}/)
   assert.match(service, /function firstCheck\(\)/)
+  assert.match(service, /Model\.parseConfig\(configText, credentialsRead\.text, filesComplete\)/)
+  assert.match(service, /filesComplete: configRead\.complete && credentialsRead\.complete/)
+  assert.ok(!/readConfig\(\); autoCheck\(pinned\)/.test(service), "the panel-open check must wait for the re-read")
   assert.ok(!/triggeredOnStart: true\n    onTriggered: root\.autoCheck/.test(service))
 })

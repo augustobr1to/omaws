@@ -52,5 +52,6 @@
   "error.missing": "profile not found",
   "error.other": "check failed",
   "error.logoutTimeout": "aws sso logout didn't answer in time",
-  "kind.login": "console login"
+  "kind.login": "console login",
+  "profile.onRequest": "checked only when you ask"
 }

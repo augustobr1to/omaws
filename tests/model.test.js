@@ -73,6 +73,8 @@ test("config: a profile defined twice keeps its last definition", () => {
   const p = M.parseConfig("[profile a]\nregion = us-east-1\n[profile a]\nregion = eu-west-1")
   assert.equal(p.length, 1)
   assert.equal(p[0].region, "eu-west-1")
+  assert.equal(p[0].ambiguous, true)
+  assert.equal(p[0].autoCheck, false)
 })
 
 test("config: hostile values stay out of commands and URLs", () => {
@@ -199,7 +201,8 @@ test("comments and spacing still parse", () => {
 
 test("unattended checks only for SSO and plain keys", () => {
   const p = M.parseConfig([
-    "[default]", "region = us-east-1",
+    "[default]", "region = us-east-1", "aws_access_key_id = AKIDEXAMPLE",
+    "[sso-session s]", "sso_start_url = https://example.awsapps.com/start", "sso_region = us-east-1",
     "[profile sso]", "sso_session = s",
     "[profile mfa]", "mfa_serial = arn:aws:iam::123456789012:mfa/ada",
     "[profile proc]", "credential_process = /opt/bin/creds",
@@ -207,7 +210,7 @@ test("unattended checks only for SSO and plain keys", () => {
     "[profile chained]", "source_profile = proc",
     "[profile loop-a]", "source_profile = loop-b",
     "[profile loop-b]", "source_profile = loop-a"
-  ].join("\n"))
+  ].join("\n"), "", true)
   const auto = Object.fromEntries(p.map((x) => [x.name, x.autoCheck]))
   assert.deepEqual(auto, { default: true, sso: true, mfa: false, proc: false, role: false, chained: false, "loop-a": false, "loop-b": false })
 })
@@ -233,24 +236,27 @@ test("the config is read only when it is a regular file of at most 1 MiB", () =>
   assert.deepEqual([...M.statCommand("relative/config")], [])
 })
 
-test("the credentials filter keeps secrets in the file", () => {
+test("the credentials filter is a fixed sed script with the path as an argument", () => {
   const cmd = [...M.credentialsReadCommand("/home/ada/.aws/credentials")]
-  assert.deepEqual(cmd.slice(0, 5), ["grep", "-E", "-o", "-m", "4000"])
-  assert.equal(cmd[cmd.length - 2], "--")
-  const pattern = cmd[6]
-  for (const secret of ["aws_access_key_id", "aws_secret_access_key", "aws_session_token"]) assert.ok(!pattern.includes(secret), secret)
+  assert.deepEqual(cmd.slice(0, 6), ["env", "LC_ALL=C", "sed", "-n", "-E", "-e"])
+  assert.deepEqual(cmd.slice(-2), ["--", "/home/ada/.aws/credentials"])
   assert.deepEqual([...M.credentialsReadCommand("relative/credentials")], [])
 })
 
 test("credentials make a plain config profile a role or a process, so it isn't auto-checked", () => {
-  // What `grep -o` prints: headers, key names with one character, source_profile's value.
-  const creds = "[default]\n[tool]\ncredential_process = /\n[assume]\nrole_arn = a\nsource_profile = default\nmfa_serial = a\n[profile chained]\nsource_profile = tool\n[<bad name>]\nrole_arn = a\n"
-  const parsed = M.parseCredentials(creds)
-  assert.deepEqual(JSON.parse(JSON.stringify(parsed.tool)), { process: true, role: false, mfa: false, source: "" })
-  assert.deepEqual(JSON.parse(JSON.stringify(parsed.assume)), { process: false, role: true, mfa: true, source: "default" })
+  // What the sed filter prints: headers, key names, source_profile's value.
+  const creds = "[default]\naws_access_key_id=\n[tool]\ncredential_process = /\n[assume]\nrole_arn = a\nsource_profile = default\nmfa_serial = a\n[profile chained]\nsource_profile = tool\n[<bad name>]\nrole_arn = a\n"
+  const parsed = M.parseCredentials(creds).profiles
+  assert.equal(parsed.tool.process, true)
+  assert.equal(parsed.tool.provider, true)
+  assert.equal(parsed.assume.role, true)
+  assert.equal(parsed.assume.mfa, true)
+  assert.equal(parsed.assume.source, "default")
+  assert.equal(parsed.default.keys, true)
+  assert.equal(parsed.default.ambiguous, false)
   assert.equal(parsed["<bad name>"], undefined)
   const config = "[default]\nregion = us-east-1\n[profile tool]\nregion = us-east-1\n[profile assume]\nregion = us-east-1\n[profile chained]\nregion = us-east-1\n[profile sso]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\n"
-  const by = Object.fromEntries(M.parseConfig(config, creds).map((p) => [p.name, p]))
+  const by = Object.fromEntries(M.parseConfig(config, creds, true).map((p) => [p.name, p]))
   assert.equal(by.default.kind, "static")
   assert.equal(by.default.autoCheck, true)
   assert.equal(by.tool.kind, "process")
@@ -260,12 +266,17 @@ test("credentials make a plain config profile a role or a process, so it isn't a
   assert.equal(by.chained.sourceProfile, "tool")
   assert.equal(by.chained.autoCheck, false)
   assert.equal(by.sso.autoCheck, true)
-  // Without the credentials file the same config is all plain profiles.
-  assert.equal(Object.fromEntries(M.parseConfig(config).map((p) => [p.name, p])).tool.autoCheck, true)
+  // Without the credentials file no profile has proof of plain keys.
+  const bare = Object.fromEntries(M.parseConfig(config, "", true).map((p) => [p.name, p]))
+  assert.equal(bare.tool.kind, "static")
+  assert.equal(bare.tool.autoCheck, false)
+  assert.equal(bare.sso.autoCheck, true)
 })
 
-test("an indented role_arn is a sub-setting, not a key", () => {
-  assert.equal(M.parseCredentials("[x]\n  role_arn = a\n").x.role, false)
+test("an indented role_arn is not understood, so the section is ambiguous", () => {
+  const x = M.parseCredentials("[x]\n  role_arn = a\n").profiles.x
+  assert.equal(x.role, false)
+  assert.equal(x.ambiguous, true)
 })
 
 test("aws login (console) profiles: their own kind, checked unattended, logged in with aws login", () => {

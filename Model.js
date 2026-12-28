@@ -54,37 +54,81 @@ function safeArn(value) {
   return /^arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:\d{12}:[A-Za-z0-9+=,.@_\/:-]+$/.test(arn) ? arn : ""
 }
 
-// The INI dialect of ~/.aws/config:
+// The INI dialect of ~/.aws/config, and of the filtered view of
+// ~/.aws/credentials (credentialsReadCommand), as sections of key = value:
 //   [default]  [profile name]  [sso-session name]  [services name]
-//   key = value, with # and ; comments, and indented lines that belong to a
-//   nested key (s3 = \n  max_concurrent_requests = 20), which are skipped.
+// Blank lines and # or ; comments are skipped. Anything else this parser does
+// not fully understand marks its section `ambiguous` instead of being dropped:
+// an indented line (the AWS CLI reads it as part of the key above, or as a
+// nested setting like s3 =), a line over MAX_LINE, a header with odd spacing,
+// a line that isn't key = value (the CLI also takes key: value), a key set
+// twice, or a section defined twice. An ambiguous profile is never checked
+// unattended (autoCheckable), because the CLI may see a setting here that
+// this parser missed. A non-blank line before any section makes the whole
+// file ambiguous (`stray`).
 function parseIni(text) {
   var sections = []
   var current = null
+  var stray = false
   var lines = str(text, 1048576).split(/\r?\n/)
+  function unclear() { if (current) current.ambiguous = true; else stray = true }
   for (var i = 0; i < lines.length; i++) {
     var line = lines[i]
-    // No real setting is this long; skipping it keeps every pattern below
+    // No real setting is this long; not matching it keeps every pattern below
     // linear, so a malformed file can't stall the shell.
-    if (line.length > MAX_LINE) continue
+    if (line.length > MAX_LINE) { unclear(); continue }
     if (/^\s*([#;].*)?$/.test(line)) continue
-    var head = /^\s*\[([^\]]*)\]\s*$/.exec(line)
+    var head = /^\[([^\]]*)\]\s*$/.exec(line)
     if (head) {
       var title = head[1].trim().replace(/\s+/g, " ")
-      if (title === "") continue
-      current = { header: title, values: {} }
+      current = { header: title, values: Object.create(null), keys: Object.create(null), ambiguous: title === "" || title !== head[1] }
       sections.push(current)
       continue
     }
-    if (!current || /^\s/.test(line)) continue
-    var kv = /^([A-Za-z0-9_.-]+)\s*=(.*)$/.exec(line)
-    if (!kv) continue
+    var kv = /^([A-Za-z0-9_.-]+)[ \t]*=(.*)$/.exec(line)
+    if (!kv || !current) { unclear(); continue }
+    var key = kv[1].toLowerCase()
+    if (current.keys[key]) current.ambiguous = true
+    current.keys[key] = true
     var value = str(kv[2])
     var comment = /\s[#;]/.exec(value)
     if (comment) value = value.slice(0, comment.index)
-    current.values[kv[1].toLowerCase()] = value.trim()
+    current.values[key] = value.trim()
   }
-  return sections
+  return { sections: sections, stray: stray }
+}
+
+// Keys that never make the AWS CLI run a program, assume a role or prompt.
+// Any key not here or in PROVIDER_KEYS makes its section ambiguous.
+var NEUTRAL_KEYS = [
+  "region", "output", "sso_session", "sso_start_url", "sso_region", "sso_account_id", "sso_role_name",
+  "sso_registration_scopes", "login_session", "cli_pager", "cli_timestamp_format", "retry_mode",
+  "max_attempts", "endpoint_url", "ca_bundle", "parameter_validation", "duration_seconds", "external_id",
+  "role_session_name", "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "aws_account_id"
+]
+// Keys that decide how a profile gets credentials other than from keys or
+// the CLI's own token cache. A profile (or its source_profile chain) with any
+// of them is checked only when asked; source_profile is followed instead.
+var PROVIDER_KEYS = ["credential_process", "role_arn", "mfa_serial", "credential_source", "web_identity_token_file", "source_profile"]
+
+function knownKey(key) {
+  return NEUTRAL_KEYS.indexOf(key) !== -1 || PROVIDER_KEYS.indexOf(key) !== -1
+}
+
+// What one section says about credentials: `ambiguous` if any line or key
+// in it wasn't understood, `provider` if it names a way to get credentials
+// that runs something, `keys` if it holds an access key.
+function classifySection(section) {
+  var out = { ambiguous: section.ambiguous, provider: false, keys: false, process: false, role: false, mfa: false }
+  for (var key in section.keys) {
+    if (!knownKey(key)) out.ambiguous = true
+    else if (key !== "source_profile" && PROVIDER_KEYS.indexOf(key) !== -1) out.provider = true
+  }
+  out.keys = !!section.keys.aws_access_key_id
+  out.process = !!section.keys.credential_process
+  out.role = !!(section.keys.role_arn || section.keys.web_identity_token_file || section.keys.credential_source)
+  out.mfa = !!section.keys.mfa_serial
+  return out
 }
 
 // How a profile gets its credentials, which decides what the panel offers.
@@ -107,73 +151,85 @@ function accountFromArn(arn) {
   return m ? m[1] : ""
 }
 
-// The credentials file holds secrets, so it is never read whole. `grep -o`
-// prints only section headers, the names of the keys that decide how a
-// profile gets its credentials with the first character of their value (proof
-// it is set), and source_profile's value (a profile name). Access keys,
-// secrets, session tokens and credential_process's arguments never leave the
-// file. Indented lines are sub-settings, not keys, so they don't match. The
-// pattern is fixed text and the path a separate argument.
-var CREDENTIAL_KEYS_PATTERN = "^[[:space:]]*\\[[^]]*\\][[:space:]]*$|^(credential_process|role_arn|mfa_serial)[[:space:]]*=[[:space:]]*[^[:space:]]|^source_profile[[:space:]]*=.*"
+// The credentials file holds secrets, so it is never read whole. This `sed`
+// script, run in the C locale so `.` matches every byte, prints one line per
+// line of the file that isn't blank or a comment:
+//   [name]               a section header at the start of the line
+//   source_profile=name  source_profile with a plain profile name as value
+//   key=                 any other key, without its value
+//   ?                    anything else: indented, over 4096 bytes, not key = value
+// Access keys, secrets, session tokens and credential_process's arguments
+// never leave the file. The script is fixed text and the path a separate
+// argument.
+var CREDENTIALS_SED = [
+  "s/^.{4097}.*$/?/p", "t",
+  "/^[[:space:]]*([#;].*)?$/d",
+  "s/^(\\[[^]]{0,200}\\])[[:space:]]*$/\\1/p", "t",
+  "s/^(source_profile)[ \\t]*=[ \\t]*([A-Za-z0-9_.@+-]{1,64})[[:space:]]*$/\\1=\\2/p", "t",
+  "s/^([A-Za-z0-9_.-]{1,64})[ \\t]*=.*$/\\1=/p", "t",
+  "s/^.*$/?/p"
+].join("\n")
 
 function credentialsReadCommand(path) {
   var p = str(path, 4096)
-  return p.charAt(0) === "/" ? ["grep", "-E", "-o", "-m", "4000", "-e", CREDENTIAL_KEYS_PATTERN, "--", p] : []
+  return p.charAt(0) === "/" ? ["env", "LC_ALL=C", "sed", "-n", "-E", "-e", CREDENTIALS_SED, "--", p] : []
 }
 
-// What the filtered credentials say about each profile, as flags only: the
-// values of credential_process and role_arn are not kept, only that they're
-// there. source_profile keeps a name, checked like any profile name.
+// What the filtered credentials say about each profile, as flags only.
+// source_profile keeps a name, checked like any profile name. A section
+// header with "profile " is taken as that profile too, and a profile named
+// twice is ambiguous. `stray` is a line before any section, which leaves
+// the whole file unclear.
 function parseCredentials(text) {
-  var out = {}
-  var current = null
-  var lines = str(text, 1048576).split(/\r?\n/)
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i]
-    if (line.length > MAX_LINE) continue
-    var head = /^\s*\[([^\]]*)\]\s*$/.exec(line)
-    if (head) {
-      var name = head[1].trim().replace(/^profile\s+/, "")
-      current = safeProfile(name) !== "" ? name : null
-      if (current && !out[current]) out[current] = { process: false, role: false, mfa: false, source: "" }
-      continue
-    }
-    if (!current) continue
-    var kv = /^([a-z_]+)\s*=(.*)$/.exec(line)
-    if (!kv) continue
-    var key = kv[1]
-    var flags = out[current]
-    if (key === "credential_process") flags.process = kv[2].trim() !== ""
-    else if (key === "role_arn") flags.role = kv[2].trim() !== ""
-    else if (key === "mfa_serial") flags.mfa = kv[2].trim() !== ""
-    else if (key === "source_profile") flags.source = safeProfile(kv[2].trim())
+  var out = Object.create(null)
+  var parsed = parseIni(text)
+  for (var i = 0; i < parsed.sections.length; i++) {
+    var section = parsed.sections[i]
+    var name = section.header.replace(/^profile /, "")
+    if (safeProfile(name) === "") continue
+    var flags = classifySection(section)
+    flags.present = true
+    flags.source = section.keys.source_profile ? safeProfile(section.values.source_profile) : ""
+    if (section.keys.source_profile && flags.source === "") flags.ambiguous = true
+    if (out[name]) flags.ambiguous = true
+    out[name] = flags
   }
-  return out
+  return { profiles: out, stray: parsed.stray }
 }
 
-function parseConfig(text, credentialsText) {
+var NO_CREDENTIALS = { present: false, ambiguous: false, provider: false, keys: false, process: false, role: false, mfa: false, source: "" }
+
+// `complete` must be true, meaning both files were read whole and nothing
+// was cut short, skipped or failed; otherwise every profile is ambiguous.
+function parseConfig(text, credentialsText, complete) {
   var credentials = parseCredentials(credentialsText)
-  var sections = parseIni(text)
-  var sessions = {}
+  var parsed = parseIni(text)
+  var sections = parsed.sections
+  var fileUnclear = complete !== true || parsed.stray || credentials.stray
+  var sessions = Object.create(null)
   var profiles = []
   for (var i = 0; i < sections.length; i++) {
     var h = sections[i].header
     var m = /^sso-session (.+)$/.exec(h)
-    if (m) { sessions[m[1]] = sections[i].values; continue }
+    if (!m) continue
+    var unclearSession = classifySection(sections[i]).ambiguous || sessions[m[1]] !== undefined
+    sessions[m[1]] = { values: sections[i].values, ambiguous: unclearSession }
   }
   for (var j = 0; j < sections.length && profiles.length < MAX_PROFILES; j++) {
     var header = sections[j].header
     var name = header === "default" ? "default" : (/^profile (.+)$/.exec(header) || [])[1]
     if (!name) continue
     var v = sections[j].values
-    var c = credentials[name] || { process: false, role: false, mfa: false, source: "" }
-    var session = v.sso_session ? sessions[v.sso_session] || {} : {}
+    var own = classifySection(sections[j])
+    var c = Object.prototype.hasOwnProperty.call(credentials.profiles, name) ? credentials.profiles[name] : NO_CREDENTIALS
+    var session = v.sso_session ? sessions[v.sso_session] : null
     // The credentials file can make a plain config profile a role or a
     // credential_process one; that decides whether it's checked unattended.
     var kind = profileKind(v)
     if (kind === "static" && c.role) kind = "role"
     else if (kind === "static" && c.process) kind = "process"
     var roleArn = safeArn(v.role_arn)
+    var source = sections[j].keys.source_profile ? safeProfile(v.source_profile) : c.source
     profiles.push({
       name: str(name, 64),
       label: display(name, 64),
@@ -185,22 +241,29 @@ function parseConfig(text, credentialsText) {
       role: display(v.sso_role_name, 64) || (roleArn ? roleArn.split("/").pop() : ""),
       roleArn: roleArn,
       session: display(v.sso_session, 64),
-      startUrl: safeHttpsUrl(v.sso_start_url || session.sso_start_url),
-      ssoRegion: safeRegion(v.sso_region || session.sso_region),
+      startUrl: safeHttpsUrl(v.sso_start_url || (session ? session.values.sso_start_url : "")),
+      ssoRegion: safeRegion(v.sso_region || (session ? session.values.sso_region : "")),
       sourceProfile: str(v.source_profile, 64) || c.source,
       mfa: str(v.mfa_serial) !== "" || c.mfa,
+      // Not for display: what autoCheckable needs.
+      ambiguous: fileUnclear || own.ambiguous || c.ambiguous || (v.sso_session !== undefined && (!session || session.ambiguous)) ||
+        (sections[j].keys.source_profile === true && source === ""),
+      provider: own.provider || c.provider,
+      hasKeys: own.keys || c.keys,
+      chainTo: source,
       autoCheck: false
     })
   }
-  // A profile set twice keeps its last definition, as the CLI does.
-  var seen = {}
+  // A profile set twice keeps its last definition for display, and is
+  // ambiguous: the CLI refuses a file like that, or may merge the two.
+  var seen = Object.create(null)
   var unique = []
   for (var k = profiles.length - 1; k >= 0; k--) {
-    if (seen[profiles[k].name]) continue
-    seen[profiles[k].name] = true
+    if (seen[profiles[k].name]) { seen[profiles[k].name].ambiguous = true; continue }
+    seen[profiles[k].name] = profiles[k]
     unique.unshift(profiles[k])
   }
-  var byName = {}
+  var byName = Object.create(null)
   for (var u = 0; u < unique.length; u++) byName[unique[u].name] = unique[u]
   for (var a = 0; a < unique.length; a++) unique[a].autoCheck = autoCheckable(unique[a], byName)
   return unique
@@ -208,18 +271,24 @@ function parseConfig(text, credentialsText) {
 
 // Whether a check may run with nobody asking: on the timer, at start, or when
 // the panel opens. Checking a profile runs whatever produces its credentials,
-// so only SSO and plain-key profiles qualify. A role makes an AssumeRole call
-// (and may want an MFA code on a terminal nobody is watching), and a
-// credential_process runs a program that may prompt; anything chained to
-// one of those through source_profile inherits the same. Those are checked
-// only when asked.
+// so this fails closed: it is true only on positive proof that the check
+// needs nothing but the CLI's own token cache or plain keys.
+//   - sso or login profiles, whose credentials come from the CLI's cache;
+//   - static profiles with an access key in a section of their own, and
+//     whose source_profile chain, if any, ends the same way.
+// Every profile on the way must be fully understood (not `ambiguous`) and
+// name no other credential source: a role makes an AssumeRole call (and may
+// want an MFA code on a terminal nobody is watching), and a
+// credential_process runs a program that may prompt. Everything else is
+// checked only when asked.
 function autoCheckable(profile, byName) {
   var p = profile
   for (var depth = 0; p && depth < 8; depth++) {
-    if (p.mfa || p.kind === "role" || p.kind === "process") return false
+    if (p.ambiguous !== false || p.provider !== false || p.mfa || p.kind === "role" || p.kind === "process") return false
     if (p.kind === "sso" || p.kind === "login") return true
-    if (p.sourceProfile === "") return true
-    p = byName[p.sourceProfile]
+    if (p.kind !== "static" || p.hasKeys !== true) return false
+    if (!p.chainTo) return true
+    p = byName[p.chainTo]
   }
   return false
 }
@@ -388,7 +457,7 @@ function demo(kind) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    display: display, autoCheckable: autoCheckable, parseCredentials: parseCredentials, credentialsReadCommand: credentialsReadCommand, configReadable: configReadable, statCommand: statCommand,
+    display: display, autoCheckable: autoCheckable, NEUTRAL_KEYS: NEUTRAL_KEYS, parseCredentials: parseCredentials, credentialsReadCommand: credentialsReadCommand, configReadable: configReadable, statCommand: statCommand,
     safeProfile: safeProfile, safeRegion: safeRegion, safeAccount: safeAccount, safeHttpsUrl: safeHttpsUrl,
     safeArn: safeArn, parseIni: parseIni, profileKind: profileKind, parseConfig: parseConfig,
     parseIdentity: parseIdentity, principal: principal, classifyError: classifyError,

@@ -12,10 +12,12 @@ import "Model.js" as Model
 // Network: `aws sts get-caller-identity` is the only call that leaves the
 // machine. It runs for the bar's profile every checkIntervalMin (default 15,
 // 0 turns it off), when the panel opens, and for any profile on request.
-// The unattended checks skip profiles whose credentials come from a role, a
-// credential_process or an MFA prompt (see Model.autoCheckable): checking
-// one of those runs a program or makes an AssumeRole call, so it happens only
-// when asked.
+// The unattended checks fail closed (see Model.autoCheckable): they run only
+// for SSO and `aws login` profiles and for plain-key profiles, and only when
+// both files were read whole and every line of the profile was understood.
+// A role, a credential_process, an MFA prompt, or anything Omaws can't
+// classify for certain is checked only when asked, since checking it may
+// run a program or make an AssumeRole call.
 //
 // The config is read only after `stat` says it is a regular file of at most
 // 1 MiB, and then through `head -c`, so a FIFO, a device or a huge file can't
@@ -54,10 +56,15 @@ Item {
   // The config as last read, and whether it was skipped as unreadable.
   readonly property string configText: configRead.text
   readonly property bool configSkipped: configRead.skipped
-  readonly property var profiles: demoing ? Model.parseConfig(Model.demo(demo).config, "") : Model.parseConfig(configText, credentialsRead.text)
+  // While either file is being read, or after a read failed, every profile
+  // is ambiguous and nothing is checked unattended.
+  readonly property bool filesComplete: configRead.complete && credentialsRead.complete
+  readonly property var profiles: demoing ? Model.parseConfig(Model.demo(demo).config, "", true) : Model.parseConfig(configText, credentialsRead.text, filesComplete)
   // The first unattended check waits for both files and the `which` probe,
   // so the profile it checks is the real one and correctly classified.
   property bool _firstCheckDone: false
+  // The panel opened: check the bar's profile once the re-read has settled.
+  property bool _checkAfterRead: false
   readonly property var pinned: Model.pickProfile(profiles, demoing ? Model.demo(demo).pinned : String((settings && settings.profile) || ""), envProfile)
 
   // Identity by profile name ({ok, account, arn, principal}), the reason the
@@ -125,6 +132,13 @@ Item {
     if (demoing) return
     configRead.read()
     credentialsRead.read()
+  }
+
+  function readFinished() {
+    firstCheck()
+    if (!_checkAfterRead || configRead.busy || credentialsRead.busy) return
+    _checkAfterRead = false
+    autoCheck(pinned)
   }
 
   function firstCheck() {
@@ -204,7 +218,7 @@ Item {
   }
 
   onDemoChanged: applyDemo()
-  onPanelOpenChanged: if (panelOpen && !demoing) { readConfig(); autoCheck(pinned) }
+  onPanelOpenChanged: if (panelOpen && !demoing) { _checkAfterRead = true; readConfig() }
   Component.onCompleted: { if (demoing) applyDemo(); else readConfig() }
 
   // Only watch: they never read a file themselves (that's the two bounded
@@ -230,14 +244,14 @@ Item {
   BoundedRead {
     id: configRead
     path: root.configPath
-    onFinished: root.firstCheck()
+    onFinished: root.readFinished()
   }
 
   BoundedRead {
     id: credentialsRead
     path: root.credentialsPath
     readCommand: function(p) { return Model.credentialsReadCommand(p) }
-    onFinished: root.firstCheck()
+    onFinished: root.readFinished()
   }
 
   // The bar's profile, checked now and then so an expired SSO session shows
